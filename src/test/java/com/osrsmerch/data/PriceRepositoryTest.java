@@ -9,6 +9,9 @@ import com.osrsmerch.Fixtures;
 import com.osrsmerch.data.model.MarketSnapshot;
 import com.osrsmerch.data.model.PricePoint;
 import com.osrsmerch.data.model.Timeseries;
+import com.osrsmerch.engine.Opportunity;
+import com.osrsmerch.engine.OpportunityEngine;
+import com.osrsmerch.engine.RankingSettings;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -64,6 +68,7 @@ public class PriceRepositoryTest
 
 	private final List<RecordedRequest> requests = new CopyOnWriteArrayList<>();
 	private final Map<String, Integer> failCodes = new ConcurrentHashMap<>();
+	private volatile boolean failAll;
 	private final Set<String> hangs = ConcurrentHashMap.newKeySet();
 	private final Map<String, String> bodies = new ConcurrentHashMap<>();
 
@@ -81,6 +86,10 @@ public class PriceRepositoryTest
 				if (hangs.contains(path))
 				{
 					return new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE);
+				}
+				if (failAll)
+				{
+					return new MockResponse().setResponseCode(503);
 				}
 				Integer code = failCodes.get(path);
 				if (code != null)
@@ -581,6 +590,99 @@ public class PriceRepositoryTest
 		assertTrue(fresh.poll());
 		assertTrue(paths(mark).contains(LATEST));
 		assertFalse(fresh.snapshot().getLatest().isEmpty());
+	}
+
+	// ---- offline mode (FR-012, FR-050, SC-008) ----
+
+	@Test
+	public void offlineStartServesCacheBacksOffKeepsPricesAndRecoversWithoutRefreshNow()
+	{
+		Instant fetchedAt = Instant.ofEpochSecond(clock.instant().getEpochSecond());
+		warmUp();
+		clock.advance(Duration.ofMinutes(45));
+		failAll = true;
+
+		PriceRepository offline = newRepo(new OkHttpClient());
+		offline.loadCache();
+		MarketSnapshot cached = offline.snapshot();
+		assertTrue(cached.isFromCache());
+		assertTrue(cached.isOffline());
+		assertEquals(fetchedAt, cached.getLatestFetchedAt());
+		Map<Integer, PricePoint> prices = new HashMap<>(cached.getLatest());
+		assertFalse(prices.isEmpty());
+
+		// Stale cache: still ranked, every row flagged stale.
+		RankingSettings settings = RankingSettings.builder()
+			.capital(10_000_000L)
+			.capitalSource(RankingSettings.CapitalSource.MANUAL)
+			.freeSlots(8)
+			.build();
+		List<Opportunity> rows = new OpportunityEngine(new Random(1))
+			.rank(cached, settings, Map.of(), clock.instant());
+		assertFalse(rows.isEmpty());
+		for (Opportunity o : rows)
+		{
+			assertTrue("stale: " + o.getItem().getName(), o.isStale());
+		}
+
+		// First poll fails, then /latest backs off 1, 2, 4, 8, 10, 10 minutes.
+		int mark = requests.size();
+		offline.poll();
+		assertEquals(1, count(mark, LATEST));
+		assertOfflineWithCachedPrices(offline, fetchedAt, prices);
+		for (int minutes : new int[] {1, 2, 4, 8, 10, 10})
+		{
+			mark = requests.size();
+			clock.advance(Duration.ofSeconds(minutes * 60L - 1));
+			offline.poll();
+			assertEquals("no /latest before " + minutes + " min", 0, count(mark, LATEST));
+			assertOfflineWithCachedPrices(offline, fetchedAt, prices);
+
+			mark = requests.size();
+			clock.advance(Duration.ofSeconds(1));
+			offline.poll();
+			assertEquals("/latest after " + minutes + " min", 1, count(mark, LATEST));
+			assertOfflineWithCachedPrices(offline, fetchedAt, prices);
+		}
+
+		// Server is back: the next due poll publishes live data on its own.
+		failAll = false;
+		clock.advance(Duration.ofMinutes(10));
+		assertTrue(offline.poll());
+		MarketSnapshot live = offline.snapshot();
+		assertFalse(live.isFromCache());
+		assertFalse(live.isOffline());
+		assertNull(live.getLastError());
+		assertEquals(Instant.ofEpochSecond(clock.instant().getEpochSecond()), live.getLatestFetchedAt());
+	}
+
+	@Test
+	public void coldStartWithNoCacheAndAllFailuresStaysEmptyWithNoData() throws IOException
+	{
+		failAll = true;
+		PriceRepository cold = new PriceRepository(
+			new WikiPriceClient(new OkHttpClient(), new Gson(), server.url("/")),
+			new Gson(), tmp.newFolder("cold"), clock);
+
+		cold.loadCache();
+		cold.poll();
+
+		MarketSnapshot s = cold.snapshot();
+		assertTrue(s.getItems().isEmpty());
+		assertTrue(s.getLatest().isEmpty());
+		assertEquals(OpportunityEngine.EmptyReason.NO_DATA,
+			OpportunityEngine.emptyReason(s, RankingSettings.builder().build()));
+	}
+
+	private static void assertOfflineWithCachedPrices(PriceRepository r, Instant fetchedAt,
+		Map<Integer, PricePoint> prices)
+	{
+		MarketSnapshot s = r.snapshot();
+		assertTrue(s.isFromCache());
+		assertTrue(s.isOffline());
+		assertNotNull(s.getLastError());
+		assertEquals(fetchedAt, s.getLatestFetchedAt());
+		assertEquals(prices, s.getLatest());
 	}
 
 	// ---- part 2: timeseries cache ----
