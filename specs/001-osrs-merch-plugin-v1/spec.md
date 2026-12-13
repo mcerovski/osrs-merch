@@ -175,7 +175,7 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 - **FR-002**: The plugin MUST refresh the latest instant-buy and instant-sell prices, with their timestamps, for all items every 60 seconds while the data is needed.
 - **FR-003**: The plugin MUST refresh hourly average prices and traded volumes for all items every 5 minutes, and on startup MUST backfill the previous 4 hours so 4-hour volume is available at once.
 - **FR-004**: Live price and volume data MUST be fetched only in bulk (all items per request), never by polling individual items. Steady-state traffic MUST stay at or below about 2 requests per minute.
-- **FR-005**: Polling MUST pause when the data is not needed: the player is logged out, or the panel is hidden and flip tracking is not running.
+- **FR-005**: Polling MUST run only while price data is needed: the player is logged in, automatic refresh is on (FR-024), and either the panel is visible or margin alerts are enabled with at least one threshold set (FR-044). Otherwise polling MUST pause. Flip tracking is driven by trade events and does not keep polling running.
 - **FR-006**: Every request MUST identify the plugin by name (the price source rejects generic clients), and MUST carry no player-identifying information: only item ids and query parameters.
 - **FR-007**: After a failed request the plugin MUST wait before retrying, doubling the wait each time (1, 2, 4 ... minutes) up to 10 minutes, and reset the wait after a success.
 - **FR-008**: The plugin MUST keep a local copy of the catalogue and the last latest-prices snapshot so it can start and show data without connectivity.
@@ -209,7 +209,7 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 - **FR-030**: The plugin MUST observe the player's own Grand Exchange offer updates and derive incremental filled quantities and prices by comparing each update with the slot's previous state.
 - **FR-031**: Offer states replayed by the client on login MUST NOT be counted as new fills.
 - **FR-032**: Cancelled offers MUST count only the units filled before cancellation.
-- **FR-033**: The plugin MUST pair buys and sells of the same item into flips, oldest buys first, applying GE tax (FR-010) to sell proceeds. Realized profit MUST be computed from gp totals (sell total − tax − buy total), so it matches the coins actually paid and received exactly; unit prices are for display only. Sells with no earlier tracked buy MUST NOT create a flip.
+- **FR-033**: The plugin MUST pair buys and sells of the same item into flips, oldest buys first, applying GE tax (FR-010) to sell proceeds. Realized profit MUST be computed from gp totals (sell total − tax − buy total), so buy cost and sell proceeds match the coins actually paid and received. Tax MUST be computed per unit on the average sell price of the matched units and multiplied by the quantity; on sells filled at mixed prices it may differ by a few gp from the tax the game charged. Unit prices are for display only. Sells with no earlier tracked buy MUST NOT create a flip.
 - **FR-034**: The plugin MUST show realized profit (after tax) for the current session, today and all time. The session is the time since the current login and resets on each login.
 - **FR-035**: For each item, the plugin MUST track a 4-hour buy-limit window starting at the first buy in that window, and show units bought in the window and time until reset.
 - **FR-036**: Units already bought in the current window MUST reduce the recommended quantity (FR-014).

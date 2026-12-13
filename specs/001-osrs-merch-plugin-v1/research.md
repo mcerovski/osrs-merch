@@ -82,9 +82,9 @@ Phase 0 decisions for [plan.md](./plan.md). Each entry: Decision, Rationale, Alt
 
 ## R10. Persistence format and location
 
-- **Decision**: `RUNELITE_DIR/osrs-merch/<accountHash>/account.json` (one file per account, versioned schema) and `RUNELITE_DIR/osrs-merch/cache/{mapping,latest,hourly}.json`. Writes go to `*.tmp` then `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` on the executor, debounced (at most one write per 5 s, plus one on account switch and one on shutdown; `shutDown` submits that save to the executor and waits at most 2 s). Corrupt files are renamed `*.corrupt-<epoch>` and start empty, with a WARN log. WARN logs never include an account-hash path or the hash itself (log "account store corrupt, starting empty", not the file path).
+- **Decision**: `RUNELITE_DIR/osrs-merch/<accountHash>/account.json` (one file per account, versioned schema) and `RUNELITE_DIR/osrs-merch/cache/{mapping,latest,hourly}.json`. Writes go to `*.tmp` then `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` on the executor, debounced (at most one write per 5 s, plus one on account switch, one on plugin stop and one on client exit; `shutDown` runs on the EDT and only submits that save to the executor without waiting, and because `shutDown` is not called on client exit, `onClientShutdown(ClientShutdown e)` calls `e.waitFor(executor.submit(this::saveNow))` so RuneLite's own shutdown thread waits for it). Corrupt files are renamed `*.corrupt-<epoch>` and start empty, with a WARN log. WARN logs never include an account-hash path or the hash itself (log "account store corrupt, starting empty", not the file path).
 - **Rationale**: Constitution VI and PLAN §3 (ConfigManager is not for growing histories). `RUNELITE_DIR` passed in as a `File` so `flips/` stays pure.
-- **Alternatives**: RS-profile config (rejected: syncs off-machine, size). One file per concern (rejected: more write paths, no benefit at this size).
+- **Alternatives**: RS-profile config (rejected: syncs off-machine, size). One file per concern (rejected: more write paths, no benefit at this size). Bounded wait on the save future inside `shutDown` (rejected: `shutDown` runs on the EDT, Constitution IV, and is not called on client exit).
 
 ## R11. Panel layout at 225 px
 

@@ -169,6 +169,8 @@ Same fields as `OfferUpdate` minus `slot`/`loginReplay`. Null = empty/unknown.
 
 `buyUnitPrice()` / `sellUnitPrice()` = total / quantity, derived for display only; never used in profit.
 
+**Tax approximation**: `tax` is `GeTax` applied per unit to the average sell price of the matched units (`sellTotal / quantity`, floor), times `quantity`. The game taxes each fill at its own price, so when a sell filled at mixed prices the flip's tax may differ from the tax actually charged by a few gp. `buyTotal` and `sellTotal` are exact.
+
 A sell of n consumes lots oldest first; each consumed lot portion yields one `Flip`; leftover sell units with no lot yield nothing and their share of the sell total is dropped (FR-033). Example: lots 50 for 50,000 then 50 for 52,500, sell 60 for 66,000 → flips (50, buyTotal 50,000, sellTotal 55,000) and (10, buyTotal 10,500, sellTotal 11,000). Exactness example: a lot of 3 units costing 1,000 gp consumed 1 then 2 → buyTotals 333 and 667.
 
 ### BuyLimitWindow (persisted)
@@ -182,4 +184,4 @@ A sell of n consumes lots oldest first; each consumed lot portion yields one `Fl
 
 Published to UI and engine as an immutable `FlipTracker.View` (summary, active limit windows, bought-in-window map, favourites, thresholds, manual capital) through an `AtomicReference`.
 
-**Account lifecycle** (all on the executor thread): on every login (`GameState.LOGGED_IN` after the login screen) set session start = now. On `AccountHashChanged`/login with a new hash `h` (≠ -1) → save current store, load `h`'s store, reset detected capital. On logout → save, reset detected capital, keep the view until the next login. On plugin shutdown → final save submitted to the executor, waited for at most 2 s.
+**Account lifecycle** (all on the executor thread): on every login (`GameState.LOGGED_IN` after the login screen) set session start = now. On `AccountHashChanged`/login with a new hash `h` (≠ -1) → save current store, load `h`'s store, reset detected capital. On logout → save, reset detected capital, keep the view until the next login. On plugin stop (`shutDown`, on the EDT) → final save submitted to the executor, not awaited. On client exit (`ClientShutdown`; `shutDown` is not called) → final save submitted to the executor and its future passed to `ClientShutdown.waitFor`, which RuneLite's shutdown thread awaits.

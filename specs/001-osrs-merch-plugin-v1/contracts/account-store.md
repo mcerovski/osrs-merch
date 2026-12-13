@@ -4,7 +4,7 @@ All files live under `RUNELITE_DIR/osrs-merch/` (`~/.runelite/osrs-merch/` by de
 
 ## Per-account store: `<accountHash>/account.json`
 
-Owner: `com.osrsmerch.flips.FlipStore`. `<accountHash>` is `client.getAccountHash()` as a decimal string; `-1` (unknown) never gets a directory. Saved debounced (≤ 1 write / 5 s), and on logout, account switch and plugin shutdown (the shutdown save is submitted to the executor and waited for at most 2 s).
+Owner: `com.osrsmerch.flips.FlipStore`. `<accountHash>` is `client.getAccountHash()` as a decimal string; `-1` (unknown) never gets a directory. Saved debounced (≤ 1 write / 5 s), and on logout, account switch and plugin shutdown (the plugin-stop save is submitted to the executor from `shutDown` without waiting; on client exit the save's future is passed to `ClientShutdown.waitFor` and awaited by RuneLite's shutdown thread).
 
 ```json
 {
