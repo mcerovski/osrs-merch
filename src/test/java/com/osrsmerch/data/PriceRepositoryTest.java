@@ -374,7 +374,43 @@ public class PriceRepositoryTest
 		int mark = requests.size();
 		clock.advance(Duration.ofSeconds(60));
 		repo.poll();
-		assertEquals(List.of(LATEST), paths(mark));
+		assertEquals(1, count(mark, LATEST));
+	}
+
+	@Test
+	public void hourlyServerErrorsBackOffOneTwoFourEightTenTenMinutesWhileLatestKeepsItsCadence()
+	{
+		warmUp();
+		failCodes.put(hourPath(B), 500);
+
+		int mark = requests.size();
+		clock.advance(Duration.ofSeconds(300));
+		repo.poll();
+		assertEquals(1, count(mark, hourPath(B)));
+
+		// /latest is unaffected: still every 60 s. The first /1h retry is due after 1 min, not 5.
+		mark = requests.size();
+		clock.advance(Duration.ofSeconds(59));
+		repo.poll();
+		assertEquals(0, count(mark, LATEST));
+		assertEquals(0, count(mark, hourPath(B)));
+		clock.advance(Duration.ofSeconds(1));
+		repo.poll();
+		assertEquals(1, count(mark, LATEST));
+		assertEquals("/1h after 1 min", 1, count(mark, hourPath(B)));
+
+		for (int minutes : new int[] {2, 4, 8, 10, 10})
+		{
+			mark = requests.size();
+			clock.advance(Duration.ofSeconds(minutes * 60L - 1));
+			repo.poll();
+			assertEquals("no /1h before " + minutes + " min", 0, count(mark, hourPath(B)));
+
+			mark = requests.size();
+			clock.advance(Duration.ofSeconds(1));
+			repo.poll();
+			assertEquals("/1h after " + minutes + " min", 1, count(mark, hourPath(B)));
+		}
 	}
 
 	@Test

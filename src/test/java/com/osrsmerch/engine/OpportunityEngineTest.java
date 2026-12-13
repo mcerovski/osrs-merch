@@ -760,6 +760,15 @@ public class OpportunityEngineTest
 	}
 
 	@Test
+	public void evaluateKeepsConfidenceInUnitRangeForInvertedSpread()
+	{
+		MarketSnapshot s = snapshot(meta(null), price(900_000, 950_000, 0),
+			hours(ID, vols(5000), vols(5000), 1_000_000, 950_000), false, false);
+		Opportunity o = evaluate(ID, s, settings().build()).orElseThrow(AssertionError::new);
+		assertTrue("confidence " + o.getConfidence(), o.getConfidence() > 0 && o.getConfidence() <= 1.0);
+	}
+
+	@Test
 	public void evaluateMatchesRankForRankedItems()
 	{
 		MarketSnapshot s = market(four());

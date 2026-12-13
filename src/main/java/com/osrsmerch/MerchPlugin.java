@@ -153,21 +153,17 @@ public class MerchPlugin extends Plugin
 		accountHash = UNKNOWN_HASH;
 
 		panel = new MerchPanel(config, configManager, executor, itemManager,
-			capital ->
-			{
-				manualCapital = capital;
-				executor.execute(this::rerank);
-			},
-			() -> executor.execute(() ->
+			capital -> runSafely(() -> setManualCapital(capital)),
+			() -> runSafely(() ->
 			{
 				repository.refreshNow();
-				rerank();
+				pollTick();
 			}),
 			this::toggleFavourite,
 			this::openDetail,
 			this::setThreshold,
-			() -> { },
-			() -> { });
+			() -> setPanelVisible(true),
+			() -> setPanelVisible(false));
 
 		navButton = NavigationButton.builder()
 			.tooltip("OSRS Merch")

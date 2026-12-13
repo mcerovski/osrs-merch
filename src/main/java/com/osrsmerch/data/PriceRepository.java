@@ -336,11 +336,6 @@ public class PriceRepository
 	{
 		failures[ep]++;
 		long wait = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS << Math.min(failures[ep] - 1, 10));
-		if (ep == HOURLY)
-		{
-			// Retrying /1h faster than its normal cadence is pointless.
-			wait = Math.max(wait, INTERVAL_MS[HOURLY]);
-		}
 		nextDueAt[ep] = now + wait;
 		String error = e instanceof PriceApiException ? e.getMessage() : "Network error: " + e.getClass().getSimpleName();
 		log.debug("Endpoint {} failed ({}), retry in {} s", ep, error, wait / 1000);

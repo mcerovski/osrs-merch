@@ -305,6 +305,13 @@ public class MerchPanel extends PluginPanel
 		}
 		lastSnapshot = snapshot;
 		capitalSource.setText(sourceLabel(capital));
+		if (!capitalField.hasFocus())
+		{
+			String text = capitalText(capital);
+			capitalField.setText(text);
+			committedCapitalText = text;
+			capitalField.setBorder(normalBorder);
+		}
 		if (opportunities.isEmpty() && favourites.isEmpty())
 		{
 			table.showMessage(message(reason == null ? EmptyReason.FILTERED : reason));
@@ -385,6 +392,13 @@ public class MerchPanel extends PluginPanel
 		}
 		footerTimer.stop();
 		flipsPanel.stop();
+	}
+
+	/** Text the capital field shows for a resolution: the stored manual value, else empty. */
+	static String capitalText(RankingSettings.CapitalResolution capital)
+	{
+		return capital.getSource() == RankingSettings.CapitalSource.MANUAL
+			? QuantityFormatter.formatNumber(capital.getCapital()) : "";
 	}
 
 	private static String sourceLabel(RankingSettings.CapitalResolution capital)

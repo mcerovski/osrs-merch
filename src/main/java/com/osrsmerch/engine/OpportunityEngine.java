@@ -210,7 +210,7 @@ public class OpportunityEngine
 	private static double spreadFactor(long spread, long highVol, long lowVol, double highWeighted,
 		double lowWeighted)
 	{
-		if (highVol <= 0 || lowVol <= 0)
+		if (spread <= 0 || highVol <= 0 || lowVol <= 0)
 		{
 			return 1.0;
 		}
