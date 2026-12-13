@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSRS Merch — Implementation Plan</title>
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1d1b; --muted:#6b6a65; --line:#e4e1d9; --card:#fff; --accent:#a86b12; --ok:#2f7a3d; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161614; --fg:#ecebe6; --muted:#9a988f; --line:#2e2d29; --card:#1e1d1a; --accent:#e0a54a; --ok:#6cc07a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:900px; margin:0 auto; padding:48px 24px 96px; }
+  h1 { font-size:2rem; margin:0 0 4px; letter-spacing:-.01em; }
+  h2 { font-size:1.3rem; margin:48px 0 12px; padding-top:16px; border-top:1px solid var(--line); }
+  h3 { font-size:1.05rem; margin:28px 0 8px; }
+  .meta { color:var(--muted); font-size:.9rem; margin-bottom:24px; }
+  table { width:100%; border-collapse:collapse; margin:12px 0 20px; font-size:.93rem; }
+  th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:.82rem; text-transform:uppercase; letter-spacing:.04em; }
+  code { font:.88em ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--card); border:1px solid var(--line); padding:1px 5px; border-radius:4px; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; overflow:auto; font:.85rem/1.5 ui-monospace,Menlo,monospace; }
+  .callout { background:var(--card); border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:6px; padding:12px 16px; margin:16px 0; }
+  .phase { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:4px 18px 10px; margin:16px 0; }
+  .phase h3 { margin-top:14px; }
+  .verify { color:var(--ok); font-weight:600; }
+  svg text { font:13px ui-sans-serif,system-ui,sans-serif; fill:var(--fg); }
+  svg .box { fill:var(--card); stroke:var(--line); stroke-width:1.5; }
+  svg .hl { stroke:var(--accent); }
+  svg .arrow { stroke:var(--muted); stroke-width:1.5; fill:none; marker-end:url(#a); }
+  svg .sub { fill:var(--muted); font-size:11px; }
+  ul { padding-left:20px; } li { margin:3px 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>OSRS Merch: Implementation Plan</h1>
+<div class="meta">Companion to <a href="PRD.html">PRD.html</a> · Draft v0.1 · 2026-12-13</div>
+
+<div class="callout">Strategy: build a <strong>pure-Java core</strong> (data client, tax, ranking) with no RuneLite dependency, fully unit-tested against recorded API fixtures. Then wrap it in a thin RuneLite layer (plugin, panel, GE events). The core decides the product's correctness. The UI is just a view on top.</div>
+
+<h2>1. Architecture</h2>
+<svg viewBox="0 0 860 330" width="100%" role="img" aria-label="Architecture diagram">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a887f"/></marker></defs>
+  <rect class="box" x="10" y="20" width="170" height="60" rx="8"/><text x="24" y="46">OSRS Wiki Prices API</text><text class="sub" x="24" y="64">mapping · latest · 1h · timeseries</text>
+  <rect class="box hl" x="240" y="20" width="170" height="60" rx="8"/><text x="254" y="46">WikiPriceClient</text><text class="sub" x="254" y="64">OkHttp + Gson, UA, backoff</text>
+  <rect class="box hl" x="470" y="20" width="170" height="60" rx="8"/><text x="484" y="46">PriceRepository</text><text class="sub" x="484" y="64">immutable snapshots + disk cache</text>
+  <rect class="box hl" x="470" y="130" width="170" height="60" rx="8"/><text x="484" y="156">OpportunityEngine</text><text class="sub" x="484" y="174">tax · sizing · scoring (pure)</text>
+  <rect class="box" x="690" y="130" width="160" height="60" rx="8"/><text x="704" y="156">MerchPanel (Swing)</text><text class="sub" x="704" y="174">table · filters · detail</text>
+  <rect class="box" x="10" y="250" width="170" height="60" rx="8"/><text x="24" y="276">RuneLite client</text><text class="sub" x="24" y="294">GrandExchangeOfferChanged</text>
+  <rect class="box hl" x="240" y="250" width="170" height="60" rx="8"/><text x="254" y="276">FlipTracker</text><text class="sub" x="254" y="294">pairs buys→sells, buy limits</text>
+  <rect class="box" x="470" y="250" width="170" height="60" rx="8"/><text x="484" y="276">FlipStore</text><text class="sub" x="484" y="294">JSON per account, ~/.runelite</text>
+  <path class="arrow" d="M180,50 L238,50"/><path class="arrow" d="M410,50 L468,50"/>
+  <path class="arrow" d="M555,80 L555,128"/><path class="arrow" d="M640,160 L688,160"/>
+  <path class="arrow" d="M180,280 L238,280"/><path class="arrow" d="M410,280 L468,280"/>
+  <path class="arrow" d="M325,250 C325,200 400,170 468,165"/>
+  <path class="arrow" d="M640,280 C700,280 770,250 770,192"/>
+  <text class="sub" x="190" y="40">poll</text><text class="sub" x="330" y="215">limits used</text>
+</svg>
+<p style="color:var(--muted);font-size:.88rem">Highlighted boxes are pure Java (no <code>net.runelite</code> imports) except FlipTracker's event adapter. They're testable with plain JUnit.</p>
+
+<h2>2. Package layout</h2>
+<pre>com.osrsmerch
+├── MerchPlugin.java            // @PluginDescriptor, wiring, scheduling
+├── MerchConfig.java            // @ConfigGroup("osrsmerch")
+├── data/
+│   ├── WikiPriceClient.java    // HTTP: mapping, latest, 1h, timeseries
+│   ├── PriceRepository.java    // holds latest PriceSnapshot, disk cache
+│   └── model/                  // ItemMeta, PricePoint, VolumeWindow, Timeseries (records-style, immutable)
+├── engine/
+│   ├── GeTax.java              // 2%, floor, 5M cap, &lt;50gp + exempt set
+│   ├── OpportunityEngine.java  // snapshot + capital + filters → List&lt;Opportunity&gt;
+│   └── Opportunity.java
+├── flips/
+│   ├── FlipTracker.java        // GE event → trades → flips, 4h limit windows
+│   └── FlipStore.java          // JSON persistence per account hash
+└── ui/
+    ├── MerchPanel.java         // PluginPanel root
+    ├── OpportunityTable.java
+    ├── FilterBar.java
+    └── ItemDetailPanel.java    // sparkline from timeseries</pre>
+
+<h2>3. Key design decisions</h2>
+<table>
+  <tr><th>Decision</th><th>Choice</th><th>Why / trade-off</th></tr>
+  <tr><td>Price source</td><td>OSRS Wiki real-time API only</td><td>Real high/low and volume, bulk endpoints, already trusted by core RuneLite. Trade-off: crowdsourced, so thin items are noisy (handled by filters).</td></tr>
+  <tr><td>Backend</td><td>None</td><td>No hosting cost, no privacy issues, easier Hub review. Trade-off: no cross-user signals; every client polls the Wiki (fine at ~2 req/min).</td></tr>
+  <tr><td>Snapshot model</td><td>Immutable snapshot swapped atomically (<code>AtomicReference</code>)</td><td>The UI thread, poll thread and engine never see half-updated data, and no locks are needed.</td></tr>
+  <tr><td>Persistence</td><td>JSON files in <code>RUNELITE_DIR/osrs-merch/&lt;accountHash&gt;/</code></td><td>ConfigManager isn't meant for growing histories. A file per account keeps alts separate.</td></tr>
+  <tr><td>Scoring</td><td>Transparent formula, no ML</td><td>Users can see why an item ranks; easy to test. See §4.</td></tr>
+  <tr><td>Volume for fill estimate</td><td>Sum of the last 4 × <code>/1h</code> snapshots</td><td>Matches the 4h buy-limit window; backfilled on startup with <code>?timestamp=</code> (4 calls).</td></tr>
+</table>
+
+<h2>4. Ranking algorithm (v1)</h2>
+<pre>for item in snapshot where high,low present and passes filters:
+    tax        = GeTax.of(item.id, high)
+    profit     = high - tax - low                      // per unit
+    if profit &lt;= 0 or age(high,low) &gt; maxStaleness: skip
+    vol4h      = min(highVol4h, lowVol4h)              // both sides must trade
+    fill4h     = floor(vol4h * fillShare)              // default fillShare = 0.10
+    qty        = min(buyLimit ?: ∞, floor(capitalPerSlot / low), fill4h)
+    potential  = qty * profit
+    score      = potential * confidence(age, vol4h, spreadVsHourAvg)
+sort by score desc, return top N</pre>
+<ul>
+  <li><code>capitalPerSlot = capital / freeSlots</code> (v1). A diversification cap is an open PRD question.</li>
+  <li><code>confidence ∈ (0,1]</code> penalises stale prices and margins far wider than the 1h average spread (likely a manipulation or one-off trade).</li>
+</ul>
+
+<h2>5. Refresh schedule and request budget</h2>
+<table>
+  <tr><th>Call</th><th>When</th><th>Requests/hour</th></tr>
+  <tr><td><code>/mapping</code></td><td>Startup if cache &gt; 24h old</td><td>~0</td></tr>
+  <tr><td><code>/latest</code></td><td>Every 60s while logged in and panel visible or tracking</td><td>60</td></tr>
+  <tr><td><code>/1h</code></td><td>Every 5 min (new hour bucket), plus 4 backfill on start</td><td>12</td></tr>
+  <tr><td><code>/timeseries</code></td><td>Item detail opened, cached 5 min</td><td>user-driven</td></tr>
+</table>
+<p>All calls run on the injected <code>ScheduledExecutorService</code>, results are applied with <code>SwingUtilities.invokeLater</code>, and failures back off exponentially (1→2→4… max 10 min).</p>
+
+<h2>6. Phases</h2>
+
+<div class="phase">
+<h3>Phase 0: Scaffold</h3>
+<ul>
+  <li>Copy the <code>example-plugin</code> template: Gradle wrapper, <code>build.gradle</code>, <code>runelite-plugin.properties</code>. Package <code>com.osrsmerch</code>.</li>
+  <li>Add a JUnit test dependency and the <code>run</code> task pointing at <code>MerchPluginTest</code>.</li>
+  <li>.gitignore, README stub, MIT/BSD-2 LICENSE (the Hub requires a licence).</li>
+</ul>
+<p class="verify">Verify: <code>./gradlew build</code> passes, and <code>./gradlew run</code> shows an empty "OSRS Merch" plugin in the dev client.</p>
+</div>
+
+<div class="phase">
+<h3>Phase 1: Data layer</h3>
+<ul>
+  <li>Record real responses into <code>src/test/resources/fixtures/</code> (mapping, latest, 1h, timeseries).</li>
+  <li><code>WikiPriceClient</code> with injected OkHttp/Gson, UA header, null-safe parsing (prices can be null).</li>
+  <li><code>PriceRepository</code>: atomic snapshot, disk cache for mapping and the last latest.</li>
+</ul>
+<p class="verify">Verify: tests parse the fixtures (4,682 items, null handling) using MockWebServer or fixture-backed fakes. A manual smoke test hits the live API once.</p>
+</div>
+
+<div class="phase">
+<h3>Phase 2: Engine</h3>
+<ul>
+  <li><code>GeTax</code> written test-first: under 50 gp → 0, floor rounding, 5M cap, exempt ids.</li>
+  <li><code>OpportunityEngine</code> written test-first: profit, qty capping by each of the three limits, staleness skip, filters, sort.</li>
+</ul>
+<p class="verify">Verify: unit tests are green, and ranking the full fixture snapshot takes &lt; 50 ms (simple timing test).</p>
+</div>
+
+<div class="phase">
+<h3>Phase 3: Panel MVP</h3>
+<ul>
+  <li><code>MerchPanel</code> + navigation button. Capital and slot inputs, filter bar, sortable table (RuneLite <code>ColorScheme</code>, item icons via <code>ItemManager.getImage</code>).</li>
+  <li>Config: refresh on/off, fillShare, default filters, max staleness.</li>
+  <li>"Data age" footer and an error state.</li>
+</ul>
+<p class="verify">Verify: in the dev client the panel lists opportunities within 3s of login, numbers match a hand calculation for 3 items, and the client thread is never blocked (no stutter on refresh).</p>
+</div>
+
+<div class="phase">
+<h3>Phase 4: Flip tracking and buy limits</h3>
+<ul>
+  <li>Subscribe to <code>GrandExchangeOfferChanged</code>. Diff slot state to derive incremental fills (handle login replay events).</li>
+  <li>FIFO-pair buys→sells per item into flips, with tax applied to sells.</li>
+  <li>4h buy-limit windows from first buy. Subtract the already-bought qty from recommendations.</li>
+  <li><code>FlipStore</code> JSON per account hash; profit summary (session/today/all).</li>
+</ul>
+<p class="verify">Verify: unit tests feed synthetic offer sequences (partial fills, cancels, login replays), and a real buy+sell of a cheap item shows the correct realized profit.</p>
+</div>
+
+<div class="phase">
+<h3>Phase 5: History and watchlist</h3>
+<ul>
+  <li><code>ItemDetailPanel</code>: price + volume sparkline (24h @5m, 1y @24h) drawn with plain Java2D, no chart library (Hub dependency rule).</li>
+  <li>Favourites pinned at the top; optional margin-threshold notifications via <code>Notifier</code>.</li>
+</ul>
+<p class="verify">Verify: the detail view loads in &lt; 1s and a second open hits the cache (no new request in the logs).</p>
+</div>
+
+<div class="phase">
+<h3>Phase 6: Hardening and Plugin Hub submission</h3>
+<ul>
+  <li>Offline mode test (API blocked → cached data + warning). Memory check with the profiler.</li>
+  <li>README with screenshots, a data-source disclosure and the formula explained.</li>
+  <li>Plugin Hub PR: add <code>plugins/osrs-merch</code> with the repo URL and commit hash.</li>
+</ul>
+<p class="verify">Verify: the Hub CI build passes, and the plugin installs from the Hub build in a clean RuneLite profile.</p>
+</div>
+
+<h2>7. Testing strategy</h2>
+<table>
+  <tr><th>Layer</th><th>How</th></tr>
+  <tr><td>Data client</td><td>Recorded JSON fixtures + OkHttp <code>MockWebServer</code> (test-scope only) for 403/500/timeout paths</td></tr>
+  <tr><td>Engine / tax</td><td>Pure JUnit, table-driven cases, TDD</td></tr>
+  <tr><td>Flip tracker</td><td>Synthetic <code>GrandExchangeOffer</code> event sequences</td></tr>
+  <tr><td>UI</td><td>Manual in the dev client (<code>./gradlew run</code>) with a checklist per phase</td></tr>
+</table>
+
+<h2>8. Later (post-v1)</h2>
+<ul>
+  <li>Margin trend arrows from consecutive snapshots; "margin collapsing" warning</li>
+  <li>Diversified slot allocation (knapsack-style across 8 slots)</li>
+  <li>Long history via the Weird Gloop API for the detail view (multi-year)</li>
+  <li>GE-screen overlay for the item currently being offered (FR-11)</li>
+  <li>CSV export of flips (FR-13)</li>
+</ul>
+</main>
+</body>
+</html>

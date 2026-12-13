@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSRS Merch — PRD</title>
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1d1b; --muted:#6b6a65; --line:#e4e1d9; --card:#fff; --accent:#a86b12; --ok:#2f7a3d; --warn:#b4471b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161614; --fg:#ecebe6; --muted:#9a988f; --line:#2e2d29; --card:#1e1d1a; --accent:#e0a54a; --ok:#6cc07a; --warn:#ee8a5f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:880px; margin:0 auto; padding:48px 24px 96px; }
+  h1 { font-size:2rem; margin:0 0 4px; letter-spacing:-.01em; }
+  h2 { font-size:1.3rem; margin:48px 0 12px; padding-top:16px; border-top:1px solid var(--line); }
+  h3 { font-size:1.05rem; margin:28px 0 8px; }
+  .meta { color:var(--muted); font-size:.9rem; margin-bottom:24px; }
+  table { width:100%; border-collapse:collapse; margin:12px 0 20px; font-size:.93rem; }
+  th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:.82rem; text-transform:uppercase; letter-spacing:.04em; }
+  code { font:.88em ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--card); border:1px solid var(--line); padding:1px 5px; border-radius:4px; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; overflow:auto; font:.86rem/1.5 ui-monospace,Menlo,monospace; }
+  .callout { background:var(--card); border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:6px; padding:12px 16px; margin:16px 0; }
+  .tag { display:inline-block; font-size:.75rem; font-weight:600; padding:1px 8px; border-radius:99px; border:1px solid var(--line); }
+  .must { color:var(--ok); } .should { color:var(--accent); } .could { color:var(--muted); }
+  ul { padding-left:20px; } li { margin:3px 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>OSRS Merch: Product Requirements</h1>
+<div class="meta">RuneLite Plugin Hub plugin · Draft v0.1 · 2026-12-13 · Owner: Matija Cerovski</div>
+
+<div class="callout"><strong>One-liner:</strong> An in-client RuneLite panel that ranks Grand Exchange items by <em>realistic</em> flip profit. It uses live OSRS Wiki prices and accounts for GE tax, buy limits, liquidity and the player's own capital, and tells the player <em>what</em> to merch and <em>how many</em>.</div>
+
+<h2>1. Problem</h2>
+<ul>
+  <li>Merchers alt-tab between the client and external sites (Wiki prices, GE Tracker, spreadsheets) to find margins.</li>
+  <li>Raw margin lists mislead because they ignore the <strong>2% GE tax</strong>, <strong>4-hour buy limits</strong>, <strong>volume</strong> (whether it will actually fill) and <strong>how much cash the player actually has</strong>.</li>
+  <li>The core RuneLite GE plugin shows one blended Wiki price per item, with no instant-buy/instant-sell split, no volume and no ranking.</li>
+</ul>
+
+<h2>2. Goals and non-goals</h2>
+<table>
+  <tr><th>Goals</th><th>Non-goals (v1)</th></tr>
+  <tr>
+    <td>
+      <ul>
+        <li>Ranked list of flip opportunities that accounts for capital, after tax</li>
+        <li>Recommended quantity per item, within buy limit and expected fill</li>
+        <li>Price/volume history on demand per item</li>
+        <li>Track the player's own flips and realized profit from GE events</li>
+        <li>Zero setup: no account, no backend, works on install</li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Automating or pre-filling GE offers. Not allowed by Jagex third-party rules, so <strong>never</strong></li>
+        <li>Our own price server or crowdsourced upload of player trades</li>
+        <li>Price prediction / ML forecasting</li>
+        <li>Group coordination features (could enable market manipulation)</li>
+        <li>RS3 support</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+<h2>3. Users</h2>
+<table>
+  <tr><th>Persona</th><th>Capital</th><th>Needs</th></tr>
+  <tr><td><strong>Starter merch</strong></td><td>1–20M</td><td>Safe, high-volume items with low ROI risk; clear explanation of the numbers</td></tr>
+  <tr><td><strong>Grinder flipper</strong></td><td>20–300M</td><td>Fill all 8 slots efficiently; buy limit timers; profit/hour tracking</td></tr>
+  <tr><td><strong>High-value merch</strong></td><td>300M+</td><td>Low-volume, big-ticket items; volatility/staleness warnings; tax-cap awareness</td></tr>
+</table>
+
+<h2>4. Domain rules</h2>
+<p>Every number in the plugin must follow these rules. They are the core of the product.</p>
+<table>
+  <tr><th>Concept</th><th>Definition</th></tr>
+  <tr><td>Instant-buy price (<code>high</code>)</td><td>Latest price someone paid buying instantly. This is the flipper's <strong>sell</strong> target.</td></tr>
+  <tr><td>Instant-sell price (<code>low</code>)</td><td>Latest price someone got selling instantly. This is the flipper's <strong>buy</strong> target.</td></tr>
+  <tr><td>GE tax</td><td>2% of the sell price per item, rounded down, capped at 5,000,000 gp per item. Items sold for under 50 gp pay 0. Some items are exempt (e.g. Old school bond). <em>Re-verify the exact list against the Wiki when implementing.</em></td></tr>
+  <tr><td>Profit / unit</td><td><code>high − tax(high) − low</code></td></tr>
+  <tr><td>ROI</td><td><code>profit / low</code></td></tr>
+  <tr><td>Buy limit</td><td>Max units bought per item per rolling 4h window (from <code>/mapping</code>; some items have none)</td></tr>
+  <tr><td>Recommended qty</td><td><code>min(buyLimit, floor(capitalPerSlot / low), expectedFill4h)</code></td></tr>
+  <tr><td>Expected fill (4h)</td><td>Conservative share of the traded volume over the last 4h, from <code>/1h</code> snapshots, so we don't assume we capture the whole market</td></tr>
+  <tr><td>Potential profit</td><td><code>recommendedQty × profit</code>, the primary sort key</td></tr>
+  <tr><td>Staleness</td><td>Age of <code>highTime</code>/<code>lowTime</code>. Old prices mean the margin isn't real, so we flag or exclude them</td></tr>
+</table>
+
+<h2>5. Functional requirements</h2>
+<table>
+  <tr><th>ID</th><th>Requirement</th><th>Priority</th></tr>
+  <tr><td>FR-1</td><td>Load the item catalogue (<code>/mapping</code>) on startup and cache it on disk for 24h</td><td><span class="tag must">Must</span></td></tr>
+  <tr><td>FR-2</td><td>Refresh latest prices (<code>/latest</code>) every 60s and volume (<code>/1h</code>) every 5 min, off the client thread</td><td><span class="tag must">Must</span></td></tr>
+  <tr><td>FR-3</td><td>Side panel with a ranked opportunity table: item, buy at, sell at, profit/unit, ROI, recommended qty, potential profit, volume, age</td><td><span class="tag must">Must</span></td></tr>
+  <tr><td>FR-4</td><td>Capital input (manual, or auto-detected from coins in inventory + bank when known) and slot count, used to size recommendations</td><td><span class="tag must">Must</span></td></tr>
+  <tr><td>FR-5</td><td>Filters: min/max price, min volume, min ROI, members/F2P, max staleness, hide items by name</td><td><span class="tag must">Must</span></td></tr>
+  <tr><td>FR-6</td><td>Sort by potential profit (default), ROI, profit/unit, volume</td><td><span class="tag must">Must</span></td></tr>
+  <tr><td>FR-7</td><td>Track own GE offers via <code>GrandExchangeOfferChanged</code>: pair buys→sells into flips, show realized profit (after tax) per session/day/all-time</td><td><span class="tag should">Should</span></td></tr>
+  <tr><td>FR-8</td><td>Buy limit timers: per item, units bought in the current 4h window and time until reset</td><td><span class="tag should">Should</span></td></tr>
+  <tr><td>FR-9</td><td>Item detail view: 24h (5m step) and 1y (24h step) price + volume sparkline from <code>/timeseries</code>, fetched on demand</td><td><span class="tag should">Should</span></td></tr>
+  <tr><td>FR-10</td><td>Favourites / watchlist pinned at the top of the panel</td><td><span class="tag should">Should</span></td></tr>
+  <tr><td>FR-11</td><td>Show the live margin for the item currently selected in the GE search/offer screen</td><td><span class="tag could">Could</span></td></tr>
+  <tr><td>FR-12</td><td>Notify when a watchlisted item's margin crosses a threshold</td><td><span class="tag could">Could</span></td></tr>
+  <tr><td>FR-13</td><td>Export flip history to CSV</td><td><span class="tag could">Could</span></td></tr>
+</table>
+
+<h2>6. Non-functional requirements</h2>
+<table>
+  <tr><th>Area</th><th>Requirement</th></tr>
+  <tr><td>API etiquette</td><td>Descriptive <code>User-Agent</code> (the Wiki returns 403 for generic UAs). Bulk endpoints only, never loop per item for live data. ≤ ~2 req/min steady state. Back off on errors.</td></tr>
+  <tr><td>Plugin Hub</td><td>Java 11. Use the injected <code>OkHttpClient</code>, <code>Gson</code> and <code>ScheduledExecutorService</code>. No reflection/JNI, no extra dependencies. Disclose the third-party data source (the Hub shows the external-request warning).</td></tr>
+  <tr><td>Jagex rules</td><td>Information only. No input automation, no menu-entry swaps that place offers, no pre-filled price/qty.</td></tr>
+  <tr><td>Performance</td><td>Ranking ~4.7k items in &lt; 50 ms. Never block the client thread. Memory &lt; 30 MB.</td></tr>
+  <tr><td>Privacy</td><td>Flip history stays local (<code>~/.runelite/osrs-merch/</code>), per RS account. Nothing about the player is sent anywhere.</td></tr>
+  <tr><td>Resilience</td><td>Works with stale cached data if the API is down, with a clear "data age" indicator.</td></tr>
+</table>
+
+<h2>7. Data sources</h2>
+<p>Verified live on 2026-12-13.</p>
+<table>
+  <tr><th>Endpoint</th><th>Used for</th><th>Cadence</th></tr>
+  <tr><td><code>prices.runescape.wiki/api/v1/osrs/mapping</code></td><td>4,682 items: name, buy limit, members, alch</td><td>24h</td></tr>
+  <tr><td><code>…/latest</code></td><td>high/low + timestamps for all ~4.5k priced items</td><td>60s</td></tr>
+  <tr><td><code>…/1h</code> (and <code>?timestamp=</code>)</td><td>Avg prices + volumes for all items, last hour (backfill 4h on start)</td><td>5 min</td></tr>
+  <tr><td><code>…/timeseries?id=&amp;timestep=</code></td><td>Per-item history, 365 points</td><td>On demand</td></tr>
+</table>
+<p>Rejected: the Jagex official API (rounded guide price, ~1s per item, 180d only). Weird Gloop full history is deferred; multi-year data isn't needed for flipping decisions.</p>
+
+<h2>8. Competitive landscape</h2>
+<table>
+  <tr><th>Tool</th><th>What it does</th><th>Our angle</th></tr>
+  <tr><td>Flipping Utilities (plugin)</td><td>Excellent own-flip tracking, limited discovery</td><td>Discovery first, capital-aware sizing</td></tr>
+  <tr><td>Flipping Copilot (plugin)</td><td>Server-side suggestions, opaque, needs account</td><td>Transparent formula, no backend, no login</td></tr>
+  <tr><td>GE Tracker / Wiki web</td><td>Rich data, out of client, some paywalled</td><td>In-client, free, tuned to your cash</td></tr>
+</table>
+
+<h2>9. Success metrics</h2>
+<ul>
+  <li>Plugin Hub approval on the first or second submission</li>
+  <li>Accuracy: shown profit/unit is within ±10% of realized profit on tracked flips for liquid items (&gt;1k vol/h)</li>
+  <li>Panel open → first useful suggestion in &lt; 3s after login</li>
+  <li>Hub installs and retention (7-day active) once listed</li>
+</ul>
+
+<h2>10. Risks</h2>
+<table>
+  <tr><th>Risk</th><th>Mitigation</th></tr>
+  <tr><td>Crowdsourced prices are wrong/manipulated on thin items</td><td>Min-volume filter on by default, staleness flag, cross-check against 1h average</td></tr>
+  <tr><td>Everyone sees the same list, so margins collapse</td><td>Rank on fill-adjusted profit (not raw margin), randomise ties, show the margin trend</td></tr>
+  <tr><td>Wiki API change or outage</td><td>Disk cache, graceful degradation, a single client class to adapt</td></tr>
+  <tr><td>Hub reviewer rejects the external requests</td><td>Use only the Wiki API (already used by core RuneLite), and document it in the README</td></tr>
+  <tr><td>Tax rules change again</td><td>Tax logic isolated in one class with constants and unit tests</td></tr>
+</table>
+
+<h2>11. Open questions</h2>
+<ul>
+  <li>Default capital source: manual input only, or auto-read coins/platinum from the inventory/bank container?</li>
+  <li>Expected fill share: start with a fixed 10% of 4h volume, or make it configurable?</li>
+  <li>Allocation across slots: greedy by potential profit, or force diversification (max N% of capital per item)?</li>
+  <li>Name for the Hub listing ("OSRS Merch" vs something more distinctive)?</li>
+</ul>
+</main>
+</body>
+</html>
