@@ -5,6 +5,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.GridLayout;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -210,14 +211,15 @@ public class OpportunityTable extends JPanel
 
 		Row()
 		{
-			setLayout(new GridLayout(4, 1, 0, 1));
+			setLayout(new BorderLayout(0, 2));
 			setBorder(BorderFactory.createCompoundBorder(
 				BorderFactory.createMatteBorder(0, 0, 1, 0, ColorScheme.DARK_GRAY_COLOR),
 				BorderFactory.createEmptyBorder(4, 6, 4, 6)));
 			name.setForeground(Color.WHITE);
 			name.setFont(FontManager.getRunescapeBoldFont());
 			star.setForeground(STAR_COLOR);
-			star.setFont(FontManager.getRunescapeBoldFont());
+			// The RuneScape fonts have no star glyph.
+			star.setFont(new Font(Font.DIALOG, Font.PLAIN, 14));
 			star.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 			star.setToolTipText("Toggle favourite");
 			star.addMouseListener(new MouseAdapter()
@@ -246,16 +248,20 @@ public class OpportunityTable extends JPanel
 			prices.addMouseListener(click);
 			profit.addMouseListener(click);
 			detail.addMouseListener(click);
-			add(header);
-			add(prices);
-			add(profit);
-			add(detail);
+			JPanel lines = new JPanel(new GridLayout(3, 1, 0, 1));
+			lines.setOpaque(false);
+			lines.addMouseListener(click);
+			lines.add(prices);
+			lines.add(profit);
+			lines.add(detail);
+			add(header, BorderLayout.NORTH);
+			add(lines, BorderLayout.CENTER);
 		}
 
 		@Override
 		public Dimension getMaximumSize()
 		{
-			return new Dimension(WIDTH, getPreferredSize().height);
+			return new Dimension(OpportunityTable.WIDTH, getPreferredSize().height);
 		}
 
 		void bindNoPrice(int id, String title)
@@ -287,7 +293,7 @@ public class OpportunityTable extends JPanel
 			}
 			name.setText(title);
 			itemManager.getImage(o.getItem().getId()).addTo(name);
-			prices.setText("Buy " + stack(o.getBuyAt()) + " → Sell " + stack(o.getSellAt()));
+			prices.setText("Buy " + stack(o.getBuyAt()) + " · Sell " + stack(o.getSellAt()));
 			profit.setText(gp(o.getProfitPerUnit()) + " gp · "
 				+ String.format("%.1f", o.getRoi() * 100) + "% · qty " + stack(o.getRecommendedQty()));
 			detail.setText("Potential " + stack(o.getPotentialProfit())

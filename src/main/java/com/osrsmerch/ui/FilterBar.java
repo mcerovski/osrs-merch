@@ -83,7 +83,7 @@ public class FilterBar extends JPanel
 	public void setExpanded(boolean expanded)
 	{
 		body.setVisible(expanded);
-		header.setText((expanded ? "▾ " : "▸ ") + "Filters");
+		header.setText((expanded ? "- " : "+ ") + "Filters");
 		revalidate();
 		repaint();
 	}
