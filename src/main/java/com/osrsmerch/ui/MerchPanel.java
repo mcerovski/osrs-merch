@@ -1,10 +1,12 @@
 package com.osrsmerch.ui;
 
 import com.osrsmerch.MerchConfig;
+import com.osrsmerch.data.model.ItemMeta;
 import com.osrsmerch.data.model.MarketSnapshot;
 import com.osrsmerch.engine.Opportunity;
 import com.osrsmerch.engine.OpportunityEngine.EmptyReason;
 import com.osrsmerch.engine.RankingSettings;
+import com.osrsmerch.flips.FlipTracker;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -17,6 +19,7 @@ import java.text.ParseException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
@@ -39,6 +42,8 @@ import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.PluginPanel;
+import net.runelite.client.ui.components.materialtabs.MaterialTab;
+import net.runelite.client.ui.components.materialtabs.MaterialTabGroup;
 import net.runelite.client.util.QuantityFormatter;
 
 /**
@@ -59,6 +64,7 @@ public class MerchPanel extends PluginPanel
 	private final JLabel capitalSource = new JLabel("none");
 	private final OpportunityTable table;
 	private final JLabel footer = new JLabel();
+	private final FlipsPanel flipsPanel = new FlipsPanel();
 	private final Timer footerTimer;
 	private final Border normalBorder;
 	private final Border errorBorder = BorderFactory.createLineBorder(ColorScheme.PROGRESS_ERROR_COLOR);
@@ -95,9 +101,23 @@ public class MerchPanel extends PluginPanel
 		footer.setFont(FontManager.getRunescapeSmallFont());
 		footer.setBorder(BorderFactory.createEmptyBorder(4, 2, 0, 2));
 
-		add(top, BorderLayout.NORTH);
-		add(table, BorderLayout.CENTER);
-		add(footer, BorderLayout.SOUTH);
+		JPanel opportunities = new JPanel(new BorderLayout(0, 4));
+		opportunities.setBackground(ColorScheme.DARK_GRAY_COLOR);
+		opportunities.add(top, BorderLayout.NORTH);
+		opportunities.add(table, BorderLayout.CENTER);
+		opportunities.add(footer, BorderLayout.SOUTH);
+
+		JPanel display = new JPanel(new BorderLayout());
+		display.setBackground(ColorScheme.DARK_GRAY_COLOR);
+		MaterialTabGroup tabs = new MaterialTabGroup(display);
+		MaterialTab opportunitiesTab = new MaterialTab("Opportunities", tabs, opportunities);
+		tabs.setBorder(BorderFactory.createEmptyBorder(0, 0, 4, 0));
+		tabs.addTab(opportunitiesTab);
+		tabs.addTab(new MaterialTab("Flips", tabs, flipsPanel));
+		tabs.select(opportunitiesTab);
+
+		add(tabs, BorderLayout.NORTH);
+		add(display, BorderLayout.CENTER);
 
 		footerTimer = new Timer(FOOTER_REFRESH_MS, e -> renderFooter());
 		renderFooter();
@@ -272,6 +292,29 @@ public class MerchPanel extends PluginPanel
 			table.update(opportunities, snapshot.isOffline());
 		}
 		renderFooter();
+	}
+
+	/** Render the flip tracker view. Safe to call from any thread. */
+	public void updateFlips(FlipTracker.View view, Map<Integer, ItemMeta> items)
+	{
+		if (!SwingUtilities.isEventDispatchThread())
+		{
+			SwingUtilities.invokeLater(() -> updateFlips(view, items));
+			return;
+		}
+		flipsPanel.update(view, items);
+	}
+
+	/** Stops panel timers; call on plugin shutdown. */
+	public void stop()
+	{
+		if (!SwingUtilities.isEventDispatchThread())
+		{
+			SwingUtilities.invokeLater(this::stop);
+			return;
+		}
+		footerTimer.stop();
+		flipsPanel.stop();
 	}
 
 	private static String sourceLabel(RankingSettings.CapitalResolution capital)
