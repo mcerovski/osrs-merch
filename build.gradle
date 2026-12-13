@@ -1,0 +1,71 @@
+plugins {
+	id 'java'
+}
+
+repositories {
+	mavenLocal()
+	maven {
+		url = 'https://repo.runelite.net'
+		content {
+			includeGroupByRegex("net\\.runelite.*")
+		}
+	}
+	mavenCentral()
+}
+
+// Compile against the local RuneLite clone (published to mavenLocal via scripts/dev.sh sync).
+// Falls back to the latest release when the clone isn't present (e.g. Plugin Hub CI).
+def runeliteDir = file(findProperty('runelite.dir') ?: '../runelite')
+def runeliteProps = file("$runeliteDir/gradle.properties")
+def runeLiteVersion = 'latest.release'
+if (runeliteProps.exists()) {
+	def props = new Properties()
+	runeliteProps.withInputStream { props.load(it) }
+	runeLiteVersion = props.getProperty('project.build.version', runeLiteVersion)
+}
+logger.lifecycle("Compiling against RuneLite ${runeLiteVersion}")
+
+def pluginMainClass = 'com.osrsmerch.MerchPluginTest'
+
+dependencies {
+	compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+	compileOnly 'org.projectlombok:lombok:1.18.30'
+	annotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+	testImplementation 'junit:junit:4.12'
+	testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
+	testImplementation group: 'net.runelite', name: 'jshell', version: runeLiteVersion
+}
+
+group = 'com.osrsmerch'
+version = '0.1.0'
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release.set(11)
+}
+
+jar {
+	archiveFileName.set('osrs-merch.jar')
+}
+
+// Dev client with the plugin loaded as a builtin (fast loop, no sideloading).
+tasks.register('run', JavaExec) {
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = pluginMainClass
+	jvmArgs '-ea'
+	if (System.getProperty('os.name').toLowerCase().contains('mac')) {
+		// The launcher normally adds these; without them startup fails on OSXFullScreenAdapter.
+		jvmArgs '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED',
+			'--add-exports=java.desktop/com.apple.eawt.event=ALL-UNNAMED'
+	}
+	args '--developer-mode', '--debug'
+}
+
+// Copy the plugin jar into the RuneLite sideload dir; picked up by a --developer-mode client built from source.
+tasks.register('deploy', Copy) {
+	dependsOn jar
+	from jar
+	into "${System.getProperty('user.home')}/.runelite/sideloaded-plugins"
+}
