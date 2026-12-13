@@ -91,6 +91,38 @@ public class RankingSettings
 		this.sort = sort;
 	}
 
+	/** Coin-equivalent value of coins plus platinum tokens (1 token = 1,000 coins). */
+	public static long coinValue(long coins, long platinumTokens)
+	{
+		return coins + 1_000L * platinumTokens;
+	}
+
+	/**
+	 * Resolves the capital to rank with: a manual value wins; otherwise the sum of the known
+	 * inventory/bank values; otherwise 0.
+	 */
+	public static CapitalResolution resolveCapital(Long manual, Long inventoryValue, Long bankValue)
+	{
+		if (manual != null)
+		{
+			return new CapitalResolution(manual, CapitalSource.MANUAL, bankValue != null);
+		}
+		if (inventoryValue != null || bankValue != null)
+		{
+			long sum = (inventoryValue == null ? 0 : inventoryValue) + (bankValue == null ? 0 : bankValue);
+			return new CapitalResolution(sum, CapitalSource.DETECTED, bankValue != null);
+		}
+		return new CapitalResolution(0, CapitalSource.NONE, false);
+	}
+
+	@Value
+	public static class CapitalResolution
+	{
+		long capital;
+		CapitalSource source;
+		boolean bankKnown;
+	}
+
 	/** Warn age clamped so it never exceeds the staleness limit. */
 	public Duration effectiveWarnAge()
 	{
