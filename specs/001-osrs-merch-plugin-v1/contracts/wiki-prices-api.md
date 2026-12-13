@@ -13,6 +13,7 @@ The only external host. Owner: `com.osrsmerch.data.WikiPriceClient`. Shapes veri
 | Query params allowed | `timestamp` (`/1h`), `id` + `timestep` (`/timeseries`). Nothing else. |
 | Player data | never: no name, account hash, capital, trades (FR-006, FR-061) |
 | Thread | injected `ScheduledExecutorService`, synchronous `execute()` |
+| HTTP client | injected `OkHttpClient.newBuilder()` with connect 3 s, read 5 s, call 5 s timeouts (`WikiPriceClient.httpClient`) |
 | Response handling | non-2xx → `PriceApiException(status)`; body parsed by injected `Gson` from a stream; bodies never logged |
 
 ## Endpoints
@@ -54,10 +55,11 @@ Keys are item ids as strings. Any of the four fields may be `null`. Items never 
 | Failure | Behaviour |
 |---------|-----------|
 | 403 | WARN log once ("User-Agent rejected"), backoff, keep last snapshot |
-| 5xx, timeout, I/O error, malformed JSON | backoff, keep last snapshot, `MarketSnapshot.lastError` set |
+| 5xx, timeout, I/O error, malformed JSON | backoff, keep last snapshot, `MarketSnapshot.lastError` set (`offline` set when it was `/latest`) |
+| Network failure (connect error or timeout, no HTTP status) | as above, and the remaining endpoints of that poll tick are skipped (they stay due for a later tick) |
 | Backoff | per endpoint: 1, 2, 4, 8, 10, 10 ... min; reset on success |
 | History failure | detail view shows "History unavailable"; no effect on the rest (FR-045) |
 
 ## Budget (FR-004, SC-006)
 
-Steady state: 60 `/latest` + 12 `/1h` per hour = 1.2 requests/min. Cold start adds 1 `/mapping` + 3 `/1h` backfill. `/timeseries` only on explicit detail opens.
+Steady state: 60 `/latest` + 12 `/1h` per hour = 1.2 requests/min. Cold start adds 1 `/mapping` + 3 `/1h` backfill; the first snapshot is published after `/latest` + current `/1h`, and the backfill follows on the next `poll()` call in the same tick. `/timeseries` only on explicit detail opens.

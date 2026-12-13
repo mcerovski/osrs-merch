@@ -124,17 +124,19 @@ src/test/resources/fixtures/      # recorded real responses (Phase 1)
 
 | Work | Thread | Hand-off |
 |------|--------|----------|
-| Read `GrandExchangeOffer`, item containers, game state, account hash | Client thread | Copy into plain values (`OfferUpdate`, coin totals), then `executor.execute(...)` |
+| Read `GrandExchangeOffer`, item containers, game state, account hash | Client thread | Copy into plain values (`OfferUpdate`, coin totals), captured by an `executor.execute(...)` lambda |
 | HTTP, disk reads/writes, ranking, flip tracking, alert checks | Injected `ScheduledExecutorService` (one thread, shared by plugins) | Publish immutable results via `AtomicReference`, then `SwingUtilities.invokeLater` |
-| Panel rendering, input handling | EDT | User changes are written to config / submitted to the executor; EDT never ranks or does I/O |
+| Panel rendering, input handling, `javax.swing.Timer` callbacks | EDT | User changes are written to config or copied into an `executor.execute(...)` lambda; EDT never ranks or does I/O. Timer callbacks run on the EDT and only re-render UI from already published values |
 
-All mutable plugin state (`PriceRepository` internals, `FlipTracker`, alert arming) is confined to the executor thread, so no locks are needed (Constitution IV). Requests use the synchronous OkHttp `execute()` on that thread (Constitution IV says I/O on the executor); payloads are small and few.
+All mutable plugin state (`PriceRepository` internals, `FlipTracker`, alert arming, and the capital fields: manual, inventory and bank values) is confined to the executor thread, so no locks are needed (Constitution IV). Capital values are never written from the EDT or client thread: the manual value typed on the EDT and the detected totals read on the client thread are copied into the `executor.execute(...)` lambda, which assigns the field and re-ranks. `shutDown` submits the final account save to the executor and waits for it at most 2 s (`Future.get(2, SECONDS)`), logging a WARN on timeout. Requests use the synchronous OkHttp `execute()` on that thread (Constitution IV says I/O on the executor); payloads are small and few.
 
 ### Refresh schedule (PLAN §5, FR-002..FR-008)
 
 - `PriceRepository.poll(now)` is called by a fixed-delay task every 10 s while polling is active. It decides what is due; ticks that have nothing due make no request.
 - Due rules: `/mapping` when cache missing or ≥ 24 h old; `/latest` every 60 s; `/1h` every 5 min, plus backfill of any missing buckets among the last 4 hours (4 calls on a cold start, fewer with a warm cache).
+- First publish: a cold `poll()` publishes as soon as `/latest` and the current `/1h` succeed (SC-001) and returns; the missing backfill buckets stay due immediately, so the plugin's tick calls `poll()` again after re-ranking and re-ranks once more when the backfill publishes (`while (poll()) rerank();`, at most two publishes per tick).
 - Per-endpoint backoff on failure: 1, 2, 4, 8, 10, 10 ... minutes; reset on success.
+- Network timeouts: the HTTP client is built from the injected client with `newBuilder()` and short timeouts (connect 3 s, read 5 s, call 5 s), so a dropped connection blocks the shared executor for at most ~5 s. After the first network failure in a tick (connect error or timeout: an `IOException` that is not an HTTP status), the remaining endpoints of that tick are skipped; the failed endpoint backs off as usual and the skipped ones stay due for a later tick.
 - Polling active = logged in AND auto-refresh on AND (panel visible OR margin alerts armed). Otherwise the task is cancelled. Manual refresh button forces `/latest` + `/1h` once (respecting backoff).
 - Startup: load disk cache first (snapshot marked `fromCache`), publish it, then poll.
 
@@ -143,15 +145,19 @@ All mutable plugin state (`PriceRepository` internals, `FlipTracker`, alert armi
 Exactly the PLAN §4 pseudo-code, with the confidence factor fixed in [research.md](./research.md#r5-confidence-factor) and [data-model.md](./data-model.md#opportunity):
 `confidence = ageFactor × spreadFactor`, `ageFactor = 1 − 0.5 × min(age, maxStaleness) / maxStaleness` (1.0 → 0.5), `spreadFactor = min(1, 2 × avgSpread4h / spread)` when `avgSpread4h > 0`, else 1. Ties are broken by a per-refresh shuffle before a stable sort. Top 50 rows.
 
+- **Deviation from PLAN §4**: PLAN writes `confidence(age, vol4h, spreadVsHourAvg)`. v1 leaves `vol4h` out of the confidence factor: liquidity already limits the result through expected fill (quantity) and the min-volume filter, so adding it to confidence would count it twice (research R5).
+- **Offline data**: when the snapshot is offline (`fromCache`, or the latest `/latest` attempt failed), the max-staleness exclusion is skipped and every row is flagged stale/offline (FR-012, FR-050). Margin alerts are not evaluated from offline data or prices older than max staleness (FR-044).
+- **No capital**: with no manual value and nothing detected (e.g. before login), ranking returns no rows and the panel shows "Enter capital or log in." (`EmptyReason.NO_CAPITAL`).
+
 ### Flip tracking (FR-030..FR-038)
 
-Slot-state diff against the last stored state of the same offer (stored per account, so it survives restarts). Login replays of an unchanged offer produce delta 0; offline fills since the last session produce a real positive delta. Unknown prior state during the login burst is taken as a baseline (no fill counted). FIFO lots per item; each lot consumption yields one `Flip`. Details in [data-model.md](./data-model.md#flip-tracking).
+Slot-state diff against the last stored state of the same offer (stored per account, so it survives restarts). Login replays of an unchanged offer produce delta 0; offline fills since the last session produce a real positive delta. Unknown prior state during the login burst is taken as a baseline (no fill counted). FIFO lots per item; each lot consumption yields one `Flip`. Lots and flips keep gp totals (from the offer's `spent`), not unit prices, so realized profit = sell total − tax − buy total exactly; unit prices are display only. "Session" profit counts from the most recent login. Details in [data-model.md](./data-model.md#flip-tracking).
 
 ## Phase Mapping (delivery order preserved)
 
 | Phase | Deliverables in this design | Verify (from PLAN §6 / spec) |
 |-------|------------------------------|-------------------------------|
-| 1 Data layer | fixtures, `model/*`, `WikiPriceClient`, `PriceRepository` (snapshot, disk cache, poll/backoff, timeseries cache), mockwebserver test dep | Fixture parsing (4,682 items, nulls), 403/5xx/timeout paths, request-schedule test; one manual live smoke call |
+| 1 Data layer | fixtures, `model/*`, `WikiPriceClient`, `PriceRepository` (snapshot, disk cache, poll/backoff, timeseries cache), mockwebserver test dep | Fixture parsing (4,682 items, nulls), 403/5xx/timeout paths, timeout aborts the rest of the tick, request-schedule test; one manual live smoke call that also checks `/latest` timestamps are recent |
 | 2 Engine | `GeTax`, `RankingSettings`, `Opportunity`, `OpportunityEngine` (test-first) | Table-driven tax + sizing tests; full-fixture rank < 50 ms |
 | 3 Panel MVP | `MerchConfig` keys, `MerchPanel`, `FilterBar`, `OpportunityTable`, footer/error state, capital detection, nav button, polling lifecycle | quickstart Phase 3 checklist |
 | 4 Flips + limits | `OfferUpdate`, `FlipTracker`, `FlipStore`, `FlipsPanel`, account switching, remaining-limit input to engine | Synthetic sequence tests (partial, cancel, replay, FIFO, multi-account); real cheap buy+sell |
@@ -160,7 +166,7 @@ Slot-state diff against the last stored state of the same offer (stored per acco
 
 ## Risks and open items for implementation
 
-- **Wiki API v2**: the Wiki now documents a v2 API (`/api/v2/osrs`, `/timeseries?lookback=`) and says v1 "may be removed". v1 is live and is what the task specifies, so v1 is used; the base URL lives in one constant in `WikiPriceClient` and avg-price fields are parsed as `double` so a later v2 move is a contained change. See research R2.
+- **Wiki API v2**: the Wiki now documents a v2 API (`/api/v2/osrs`, `/timeseries?lookback=`) and says v1 "may be removed". v1 is live and is what the task specifies, so v1 is used; the base URL lives in one constant in `WikiPriceClient` and avg-price fields are parsed as `double` so a later v2 move is a contained change. Fixture recording (T003) checks that `/latest` timestamps are recent; if v1 data has stopped updating, the v2 move becomes required before Phase 2. See research R2.
 - **Sell `spent` semantics**: whether `GrandExchangeOffer.getSpent()` on a sell is gross (pre-tax) must be confirmed with a real sell in Phase 4 (quickstart step). Design assumes gross and applies `GeTax`.
 - **Exempt list variants**: the Wiki list is name-level ("Energy potion", "Varrock teleport"). Resolved ids are in research R1; re-verify at implementation per FR-010.
 

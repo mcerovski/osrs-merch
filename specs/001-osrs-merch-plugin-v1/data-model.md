@@ -45,6 +45,7 @@ Either side may be null. Items absent from `/latest` have no `PricePoint`.
 | latestFetchedAt | Instant? | when `/latest` data was obtained (disk-cache load keeps the original fetch time) |
 | lastError | String? | message of the most recent failed refresh, null after a success |
 | fromCache | boolean | true until the first successful live `/latest` this session |
+| offline | boolean | true when `fromCache`, or when the most recent `/latest` attempt failed; false after a successful live `/latest`. Offline snapshots skip the max-staleness exclusion and flag every row stale/offline (FR-012, FR-050), and margin alerts are not evaluated from them (FR-044) |
 
 Lifecycle: built only by `PriceRepository`, published via `AtomicReference.set`, never mutated. `MarketSnapshot.EMPTY` before anything loads.
 
@@ -64,7 +65,7 @@ Lifecycle: built only by `PriceRepository`, published via `AtomicReference.set`,
 | Field | Type | Default | Validation |
 |-------|------|---------|-----------|
 | capital | long | — | ≥ 0 |
-| capitalSource | enum `MANUAL`, `DETECTED`, `NONE` | — | display only |
+| capitalSource | enum `MANUAL`, `DETECTED`, `NONE` | — | `NONE` = no manual value and nothing detected (e.g. before login) → no ranking, `NO_CAPITAL` |
 | bankKnown | boolean | — | false → panel notes bank not seen yet |
 | freeSlots | int | 8 | 0..8 |
 | fillShare | double | 0.10 | 0.01..1.00 (config percent 1..100) |
@@ -93,19 +94,19 @@ Lifecycle: built only by `PriceRepository`, published via `AtomicReference.set`,
 | recommendedQty | long | `min(remainingLimit ?: ∞, floor(capitalPerSlot / low), expectedFill)` |
 | potentialProfit | long | `recommendedQty × profitPerUnit` |
 | ageSeconds | long | `max(0, now − min(highTime, lowTime))` |
-| stale | boolean | `ageSeconds > warnAge` (row flag, FR-026) |
+| stale | boolean | `ageSeconds > warnAge` or `snapshot.offline` (row flag, FR-026, FR-050) |
 | confidence | double | `ageFactor × spreadFactor` (research R5), in (0, 1] |
 | score | double | `potentialProfit × confidence` |
 
 `capitalPerSlot = capital / freeSlots` (integer division; freeSlots 0 → no ranking).
 
-**Exclusion rules (in order)**: no `ItemMeta`; `high` or `low` null; hidden name; membership filter; `profitPerUnit ≤ 0`; age > maxStaleness; price outside min/max; `roi < minRoi`; `volume4h < minVolume4h`; `recommendedQty == 0` (covers fill 0, limit used up, capital too low).
+**Exclusion rules (in order)**: no `ItemMeta`; `high` or `low` null; hidden name; membership filter; `profitPerUnit ≤ 0`; age > maxStaleness (only when `!snapshot.offline`; offline rows are kept and flagged `stale`); price outside min/max; `roi < minRoi`; `volume4h < minVolume4h`; `recommendedQty == 0` (covers fill 0, limit used up, capital too low).
 
-**Panel states derived from inputs (not exclusions)**: `freeSlots == 0` → "all slots in use"; `capital == 0` or below every candidate's `low` → "capital too low"; empty snapshot → "price data could not be loaded".
+**Panel states derived from inputs (not exclusions)**, `OpportunityEngine.EmptyReason`, checked in this order: empty snapshot → `NO_DATA` "price data could not be loaded"; `freeSlots == 0` → `NO_SLOTS` "all slots in use"; `capitalSource == NONE` → `NO_CAPITAL` "Enter capital or log in."; `capital == 0` or capital per slot below every candidate's `low` → `CAPITAL_TOO_LOW` "capital too low"; otherwise `FILTERED`.
 
 **Ordering**: shuffle (per-refresh `Random`), stable sort by `sort` key desc, take `topN`.
 
-**Favourites** use `OpportunityEngine.evaluate(itemId, ...)`, which applies the formulas but none of the filters or the qty-0 exclusion; returns empty only when the item has no price on one side.
+**Favourites** use `OpportunityEngine.evaluate(itemId, ...)`, which applies the formulas but none of the filters or the qty-0 exclusion; returns empty only when the item has no `ItemMeta` or no price on one side. An empty result still renders as a pinned "no price" row (name from `items`, else `Item <id>`), FR-043.
 
 ### MarginAlerts (FR-044)
 State per favourite id: `armed` (boolean, in memory only). On each refresh, for each favourite with a threshold `T` and a current `profitPerUnit m`:
@@ -113,6 +114,7 @@ State per favourite id: `armed` (boolean, in memory only). On each refresh, for 
 - `armed && m ≥ T` → alert, `armed = false`;
 - `!armed && m < T` → `armed = true`.
 "Margin" means after-tax profit per unit. Alerts only when the config notification is enabled.
+Skipped observations: a favourite with no price, with `ageSeconds > maxStaleness`, or any favourite while `snapshot.offline` (incl. `fromCache`) is left out of `currentProfitPerUnit`; a threshold with no current value causes no alert and keeps its `armed` state (FR-044).
 
 ## Flip tracking (`com.osrsmerch.flips`)
 
@@ -147,33 +149,37 @@ Same fields as `OfferUpdate` minus `slot`/`loginReplay`. Null = empty/unknown.
 "Same offer" = same itemId, side, price and totalQuantity.
 
 ### Trade (spec: Trade, transient)
-`itemId int`, `side BUY|SELL`, `quantity int > 0`, `unitPrice long = spentDelta / quantity`, `time Instant`.
+`itemId int`, `side BUY|SELL`, `quantity int > 0`, `total long = spentDelta` (gp actually paid or received, gross), `time Instant`. Unit price `total / quantity` is display only.
 
 ### BuyLot (open lot, persisted)
-`itemId int`, `remaining int > 0`, `unitPrice long`, `time Instant`. Per item a FIFO queue, oldest first.
+`itemId int`, `remaining int > 0`, `cost long` (gp paid for the `remaining` units), `time Instant`. Per item a FIFO queue, oldest first.
+
+**Exact split**: taking `q` of a lot's `r` remaining units costs `q == r ? cost : floor(cost × q / r)` (long math; the product fits in `long`), and the lot keeps the rest of `cost`. A sell trade's `total` is split across the lot portions it consumes the same way, the last portion taking the remainder. Every gp paid and received is therefore assigned exactly once.
 
 ### Flip (spec: Flip, persisted)
 | Field | Type | Rules |
 |-------|------|-------|
 | itemId | int | |
 | quantity | int | matched units from one lot |
-| buyUnitPrice | long | lot price |
-| sellUnitPrice | long | sell trade unit price |
-| tax | long | `quantity × GeTax.tax(itemId, sellUnitPrice)` |
-| profit | long | `quantity × (sellUnitPrice − buyUnitPrice) − tax` |
+| buyTotal | long | gp cost of the matched units (exact split of the lot's `cost`) |
+| sellTotal | long | gp received for the matched units (exact split of the sell `total`, gross) |
+| tax | long | `quantity × GeTax.tax(itemId, sellTotal / quantity)` |
+| profit | long | `sellTotal − tax − buyTotal` |
 | buyTime / sellTime | Instant | |
 
-A sell of n consumes lots oldest first; each consumed lot portion yields one `Flip`; leftover sell units with no lot yield nothing (FR-033). Example: lots 50@1,000 then 50@1,050, sell 60@1,100 → flips (50, 1,000) and (10, 1,050).
+`buyUnitPrice()` / `sellUnitPrice()` = total / quantity, derived for display only; never used in profit.
+
+A sell of n consumes lots oldest first; each consumed lot portion yields one `Flip`; leftover sell units with no lot yield nothing and their share of the sell total is dropped (FR-033). Example: lots 50 for 50,000 then 50 for 52,500, sell 60 for 66,000 → flips (50, buyTotal 50,000, sellTotal 55,000) and (10, buyTotal 10,500, sellTotal 11,000). Exactness example: a lot of 3 units costing 1,000 gp consumed 1 then 2 → buyTotals 333 and 667.
 
 ### BuyLimitWindow (persisted)
 `itemId int`, `start Instant`, `bought int`. Open while `now < start + 4h`; expired windows are pruned. See research R9.
 
 ### ProfitSummary (published view)
-`session`, `today`, `allTime` (long gp) = Σ `Flip.profit` with `sellTime` ≥ session start / local midnight / always. Session start = first account load in this client run.
+`session`, `today`, `allTime` (long gp) = Σ `Flip.profit` with `sellTime` ≥ session start / local midnight / always. Session start = the most recent login of this account (reset on each login, FR-034).
 
 ### AccountStore (spec: Account store; persisted, see contracts/account-store.md)
 `schemaVersion`, `slots[8]`, `openLots`, `flips`, `limitWindows`, `favourites` (ordered set of item ids), `thresholds` (itemId → gp), `manualCapital` (Long?).
 
 Published to UI and engine as an immutable `FlipTracker.View` (summary, active limit windows, bought-in-window map, favourites, thresholds, manual capital) through an `AtomicReference`.
 
-**Account lifecycle**: on `AccountHashChanged`/login with a hash `h` (≠ -1) → save current store, load `h`'s store, reset session profit start and detected capital. On logout → save, keep the view until the next login.
+**Account lifecycle** (all on the executor thread): on every login (`GameState.LOGGED_IN` after the login screen) set session start = now. On `AccountHashChanged`/login with a new hash `h` (≠ -1) → save current store, load `h`'s store, reset detected capital. On logout → save, reset detected capital, keep the view until the next login. On plugin shutdown → final save submitted to the executor, waited for at most 2 s.

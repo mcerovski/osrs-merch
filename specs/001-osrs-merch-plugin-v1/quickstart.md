@@ -27,10 +27,10 @@ JAVA_HOME=$(/usr/libexec/java_home -v 22) ./gradlew dependencies --configuration
 | Check | How | Expected |
 |-------|-----|----------|
 | Fixture parsing | `scripts/dev.sh build` (`WikiPriceClientTest`) | 4,682 mapping items; nulls in `latest-nulls.json` parsed as missing sides; `/1h` timestamp read |
-| Failure paths | `WikiPriceClientTest` / `PriceRepositoryTest` with MockWebServer | 403, 500, timeout → exception, snapshot unchanged, backoff 1→2→4→8→10→10 min |
+| Failure paths | `WikiPriceClientTest` / `PriceRepositoryTest` with MockWebServer | 403, 500, timeout → exception, snapshot unchanged, backoff 1→2→4→8→10→10 min; a no-response timeout ends the poll tick after one request (remaining endpoints skipped, still due later) |
 | Request budget | `PriceRepositoryTest` with fake clock over 1 simulated hour | ≤ 72 requests after warm-up (60 latest + 12 1h); only bulk paths; every request has the plugin UA and no extra query params |
 | Disk cache | `PriceRepositoryTest` with temp dir | mapping reused when < 24 h; latest/hourly reload with original age and `fromCache = true` |
-| Live smoke (once, manual) | a throwaway test or jshell call to `/latest` with the plugin UA | HTTP 200, ~4.5k items |
+| Live smoke (once, manual) | a throwaway test or jshell call to `/latest` with the plugin UA | HTTP 200, ~4.5k items, newest `highTime`/`lowTime` within 10 min of now (v1 data still updating) |
 
 ## Phase 2: Engine
 
@@ -50,6 +50,7 @@ Run `scripts/dev.sh run` (or `scripts/dev.sh start`). Client log shows `OSRS Mer
 4. Set min ROI 2% and membership F2P; sort by Volume. **Expect** only F2P rows with ROI ≥ 2%, ordered by volume.
 5. Leave the panel open 2+ minutes while moving in game. **Expect** footer age resets each minute, no stutter.
 6. Slots `0` → "All GE slots are in use."; capital `1` → "Capital too low for any suggestion."
+7. Log out with the capital field empty. **Expect** "Enter capital or log in." and source `none`; type `10m` **expect** rows again (not saved to any account).
 
 ## Phase 4: Flips and buy limits
 
@@ -69,7 +70,8 @@ Manual:
 
 ## Phase 6: Hardening
 
-1. Run once online, close the client, block `prices.runescape.wiki` (hosts file or firewall), start again. **Expect** within 3 s cached rows with `cached - offline` warning and the real data age (SC-008). Unblock; **expect** `live` without user action.
+1. Run once online, close the client, block `prices.runescape.wiki` (hosts file or firewall), start again. **Expect** within 3 s cached rows with `cached - offline` warning and the real data age (SC-008), every row marked "offline", and rows still shown even if the cache is older than max staleness (30 min). Unblock; **expect** `live` without user action.
+1a. Dropped connection while live: with the panel open and `live`, cut the network (disable Wi-Fi or drop packets to the host with a firewall rule, not a DNS block). **Expect** no client stutter, footer `error: ...` after the next due `/latest` (each failing tick blocks for at most ~5 s), the cached rows marked "offline", and `live` again without user action after reconnecting.
 2. Delete `~/.runelite/osrs-merch/cache/` with the host still blocked. **Expect** "Price data could not be loaded. Retrying..." and no exception.
 3. Memory: with the panel open for 10 min, check plugin-retained heap in a profiler (e.g. VisualVM heap dump, retained size of `com.osrsmerch.*`). **Expect** < 30 MB (SC-005).
 4. Release review: `README.md` discloses the OSRS Wiki prices API, explains the formula, has screenshots; `LICENSE` present; `runelite-plugin.properties` display name "OSRS Merch"; static checks above pass. The Hub PR itself is out of scope.
