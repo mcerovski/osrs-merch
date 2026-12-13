@@ -10,6 +10,15 @@
 
 **Source of truth**: `PRD.html` and `PLAN.html` in the repository root. Where this spec and those documents differ, the PRD domain rules (§4) win for every number shown to the player.
 
+## Clarifications
+
+### Session 2026-12-13
+
+- Q: Where should the player's capital come from: manual entry only, or also auto-read from coins and platinum tokens in the inventory and bank? (FR-021) → A: Both. Manual entry, plus auto-read of coins and platinum tokens from the inventory and bank whenever the client has seen them, using local game state only.
+- Q: Should the expected fill share be fixed at 10% of 4-hour volume, or a player setting? (FR-013) → A: A plugin setting, defaulting to 10%.
+- Q: How should capital be allocated across GE slots: an even split, or also a per-item cap to force diversification? (FR-015) → A: Even split, capital per slot = capital ÷ free slots, with the list ranked greedily by score. No per-item cap in v1; knapsack-style or diversified allocation is post-v1.
+- Q: Should the Plugin Hub listing keep the name "OSRS Merch" or get a more distinctive name before release? (FR-063) → A: Keep "OSRS Merch".
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - See what to flip and how many, sized to my cash (Priority: P1)
@@ -28,6 +37,7 @@ A player opens the OSRS Merch side panel in the RuneLite client, enters (or has 
 4. **Given** an item whose profit after tax is zero or negative, or whose prices are older than the maximum staleness, **When** the list is built, **Then** that item does not appear.
 5. **Given** the list is shown, **When** the player sets a min ROI of 2% and hides members items, **Then** only F2P items with ROI of at least 2% remain, and **When** they sort by volume, **Then** rows reorder by volume descending.
 6. **Given** the panel is open, **When** 60 seconds pass, **Then** prices refresh in the background without freezing or stuttering the game client, and the data-age footer updates.
+7. **Given** the player has not entered a capital value and holds 2,000,000 coins and 3 platinum tokens in the inventory and 5,000,000 coins in the bank (seen this session), **When** the panel ranks, **Then** capital is 7,003,000 gp and is shown as detected; **When** the player then types 1,000,000, **Then** the manual value is used until they clear it.
 
 ---
 
@@ -124,7 +134,7 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 |-------|------|----------|---------------|
 | 1 | Data layer | Item catalogue, latest prices, hourly volumes, item history retrieval; local cache; recorded real responses used as test fixtures | Foundation for US1, US4, US6; FR-001 to FR-008 |
 | 2 | Engine | GE tax and opportunity ranking, written test-first | US1; FR-010 to FR-018 |
-| 3 | Panel MVP | Side panel with capital/slot inputs, filters, sortable table, settings, data-age footer | US1 (MVP complete); FR-020 to FR-027 |
+| 3 | Panel MVP | Side panel with capital/slot inputs (manual or detected capital), filters, sortable table, settings, data-age footer | US1 (MVP complete); FR-020 to FR-027 |
 | 4 | Flip tracking and buy limits | Observe own GE offers, oldest-first buy/sell pairing, 4-hour limit windows, per-account local store | US2, US3; FR-030 to FR-038 |
 | 5 | History and watchlist | Item detail charts from history data, favourites, margin notifications | US4, US5; FR-040 to FR-045 |
 | 6 | Hardening | Offline mode, README with data-source disclosure, Plugin Hub readiness (the Hub PR is out of scope) | US6; FR-050 to FR-052, FR-062 |
@@ -137,6 +147,8 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 - Tax-exempt items (for example Old school bond): tax is 0.
 - Capital is 0, or smaller than the cheapest buy-at price: the list is empty with a message saying capital is too low.
 - Free slots is 0: no recommendations are made and the panel says all slots are in use.
+- Bank not yet seen this session: detected capital counts the inventory only and the panel says the bank total is not known yet.
+- The player switches accounts: detected capital is reset and re-read for the new account.
 - Traded volume on either side over the last 4 hours is 0, so expected fill is 0: the item is excluded.
 - Recommended quantity works out to 0 for any reason (limit used up, capital, fill): the item is excluded from the ranked list (favourites still show, per FR-043).
 - A margin far wider than the recent hourly average spread (a likely one-off or manipulated trade): its confidence, and therefore its rank, is reduced.
@@ -170,9 +182,9 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 - **FR-010**: GE tax per unit MUST be 2% of the sell price, rounded down, capped at 5,000,000 gp per unit; 0 when the sell price is under 50 gp; 0 for tax-exempt items. The exempt list MUST be verified against the OSRS Wiki at implementation time and kept in one place.
 - **FR-011**: Profit per unit MUST be instant-buy price − tax(instant-buy price) − instant-sell price. ROI MUST be profit per unit ÷ instant-sell price.
 - **FR-012**: Items MUST be excluded when either price is missing, profit per unit is 0 or less, or the older of the two price timestamps is older than the maximum staleness setting.
-- **FR-013**: 4-hour volume MUST be the smaller of the instant-buy and instant-sell traded volumes over the last 4 hourly windows. Expected fill MUST be floor(4-hour volume × fill share). [NEEDS CLARIFICATION: Expected fill share (PRD §11): fixed at 10% of 4-hour volume, or a player setting defaulting to 10% (PLAN §6 Phase 3 lists it as a setting)?]
+- **FR-013**: 4-hour volume MUST be the smaller of the instant-buy and instant-sell traded volumes over the last 4 hourly windows. Expected fill MUST be floor(4-hour volume × fill share), where fill share is a player setting (FR-024) defaulting to 10%.
 - **FR-014**: Recommended quantity MUST be the smallest of: remaining buy limit (buy limit minus units already bought in the current window; unlimited if the item has none), floor(capital per slot ÷ instant-sell price), and expected fill.
-- **FR-015**: Capital per slot MUST be derived from the player's capital and free slots. [NEEDS CLARIFICATION: Slot allocation (PRD §11): split capital evenly (capital ÷ free slots, greedy by potential profit, as PLAN §4 does for v1), or also cap any single item at N% of capital to force diversification?]
+- **FR-015**: Capital per slot MUST be capital ÷ free slots (an even split). Each item MUST be sized independently against that capital per slot and the list ranked greedily by score (FR-016). v1 MUST NOT apply a per-item capital cap or cross-slot (knapsack-style) allocation.
 - **FR-016**: Potential profit MUST be recommended quantity × profit per unit. Ranking score MUST be potential profit × a confidence factor between 0 (exclusive) and 1 that lowers the score for stale prices and for margins much wider than the item's recent hourly average spread.
 - **FR-017**: Items whose recommended quantity is 0 MUST be excluded from the ranked list.
 - **FR-018**: Items with equal score MUST be ordered randomly per refresh, so all players do not see an identical order (PRD §10 mitigation).
@@ -180,10 +192,11 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 **Panel (Phase 3)**
 
 - **FR-020**: The plugin MUST provide a side panel listing the top-ranked opportunities with columns: item, buy at, sell at, profit/unit, ROI, recommended qty, potential profit, volume, age.
-- **FR-021**: The player MUST be able to enter their capital and number of free GE slots (0 to 8), and changes MUST re-rank the list immediately. [NEEDS CLARIFICATION: Default capital source (PRD §11): manual entry only, or also auto-read coins/platinum tokens from the inventory and bank when known (PRD FR-4 allows both)?]
+- **FR-021**: The player MUST be able to enter their capital and number of free GE slots (0 to 8), and changes MUST re-rank the list immediately.
+- **FR-021a**: The plugin MUST also detect capital from local game state: coins plus 1,000 gp per platinum token, summed over the inventory and the bank contents last seen this session. When a detected amount is known and the player has not entered a manual value, it MUST be used as capital; a manual value MUST take precedence until the player clears it. The panel MUST show which source is in use, and detected capital MUST NOT leave the player's machine (FR-061).
 - **FR-022**: The player MUST be able to filter by min/max price, min volume, min ROI, members/F2P, max staleness, and hide items by name. A minimum-volume filter MUST be on by default.
 - **FR-023**: The player MUST be able to sort by score/potential profit (default), ROI, profit/unit and volume.
-- **FR-024**: Settings MUST include: automatic refresh on/off, default filters and maximum staleness (plus fill share, subject to FR-013's clarification). Settings persist across restarts.
+- **FR-024**: Settings MUST include: automatic refresh on/off, fill share (default 10%, FR-013), default filters and maximum staleness. Settings persist across restarts.
 - **FR-025**: The panel MUST show a footer with the age of the current price data, and a clear error/offline state when the latest refresh failed. Stale data MUST never be presented as fresh.
 - **FR-026**: Rows whose prices are older than a warning age (but within max staleness) MUST be visibly flagged.
 - **FR-027**: Ranking and refreshing MUST never freeze or stutter the game client.
@@ -220,7 +233,7 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 - **FR-060**: The plugin MUST be information-only: it MUST NOT place, modify or pre-fill GE offers, automate input, or change menu entries to place offers. It MUST NOT include features that coordinate trading across players.
 - **FR-061**: No information about the player (name, account identifier, capital, trades) MUST leave their machine.
 - **FR-062**: The plugin MUST meet the RuneLite Plugin Hub submission rules (required Java version, no runtime dependencies beyond what the client provides, no reflection or native code, a licence file, disclosure of external requests). Submitting the Hub PR is out of scope.
-- **FR-063**: The plugin MUST be listed under its display name in the client and on the Hub. [NEEDS CLARIFICATION: Hub listing name (PRD §11): keep "OSRS Merch" (current scaffold), or choose a more distinctive name before release?]
+- **FR-063**: The plugin MUST be listed under the display name "OSRS Merch" in the client and on the Hub.
 
 ### Out of Scope (v1)
 
@@ -239,7 +252,7 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 - **Latest price**: an item's instant-buy and instant-sell prices, each with the time of the last trade. Either side may be missing.
 - **Volume window**: per item, average prices and traded volumes on each side for one hour. Four consecutive windows make up the 4-hour volume.
 - **Market snapshot**: one consistent, read-only view of the catalogue, latest prices and recent volume windows, replaced as a whole on each refresh.
-- **Ranking settings**: capital, free slots, fill share, filters, max staleness, sort order.
+- **Ranking settings**: capital (with its source: manual or detected), free slots, fill share, filters, max staleness, sort order.
 - **Opportunity**: one ranked row. Item, buy at, sell at, tax, profit/unit, ROI, recommended qty, potential profit, 4-hour volume, data age, confidence, score.
 - **Trade**: an incremental fill of the player's own offer. Item, side (buy/sell), quantity, unit price, time.
 - **Flip**: a matched buy lot and sell lot for one item. Quantity, buy cost, sell proceeds, tax, realized profit, times.
@@ -267,8 +280,8 @@ The task's phase order (PLAN.html §6) is preserved. Planning and task generatio
 
 - Prices, volumes, the catalogue and item history come only from the OSRS Wiki real-time prices API (verified live 2026-12-13: ~4,682 catalogue items). The official Jagex API and Weird Gloop are not used in v1.
 - Instant-buy price ("high") is the flipper's sell target and instant-sell price ("low") is the buy target, per PRD §4.
-- The default fill share is 10% of 4-hour volume (PLAN §4), pending the FR-013 clarification.
-- Capital per slot is capital ÷ free slots in v1 (PLAN §4), pending the FR-015 clarification.
+- The fill share setting accepts 1% to 100%; values outside that range are rejected (default 10%, FR-013).
+- Detected bank capital is held only for the current session (until logout or account switch); after a restart it counts again once the bank is opened.
 - The panel shows the top 50 ranked rows by default. PLAN §4 says "top N" without a number.
 - The default maximum staleness is 30 minutes and the row warning age is 10 minutes. Both are player settings (FR-024); the PRD gives no values.
 - The default minimum-volume filter is 1,000 units of 4-hour volume (PRD §10 asks for it to be on by default but gives no value). It can be changed in settings.
