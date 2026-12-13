@@ -211,7 +211,7 @@ public class PriceRepository
 	}
 
 	/** Cached per (item, timestep) for 5 minutes; failures propagate and are not cached. */
-	public Timeseries timeseries(int itemId, String timestep) throws IOException
+	public synchronized Timeseries timeseries(int itemId, String timestep) throws IOException
 	{
 		Instant now = clock.instant();
 		String key = itemId + ":" + timestep;

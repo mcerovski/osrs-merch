@@ -6,6 +6,8 @@ import com.osrsmerch.data.PriceRepository;
 import com.osrsmerch.data.WikiPriceClient;
 import com.osrsmerch.data.model.ItemMeta;
 import com.osrsmerch.data.model.MarketSnapshot;
+import com.osrsmerch.data.model.Timeseries;
+import com.osrsmerch.engine.MarginAlerts;
 import com.osrsmerch.engine.Opportunity;
 import com.osrsmerch.engine.OpportunityEngine;
 import com.osrsmerch.engine.RankingSettings;
@@ -14,17 +16,21 @@ import com.osrsmerch.flips.FlipStore;
 import com.osrsmerch.flips.FlipTracker;
 import com.osrsmerch.flips.OfferUpdate;
 import com.osrsmerch.ui.MerchPanel;
+import com.osrsmerch.ui.OpportunityTable.FavouriteRow;
 import java.io.File;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
@@ -47,6 +53,7 @@ import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.client.Notifier;
 import net.runelite.client.RuneLite;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.events.ClientShutdown;
@@ -93,6 +100,9 @@ public class MerchPlugin extends Plugin
 	@Inject
 	private Client client;
 
+	@Inject
+	private Notifier notifier;
+
 	private static final int COINS = 995;
 	private static final int PLATINUM_TOKEN = 13204;
 
@@ -120,6 +130,7 @@ public class MerchPlugin extends Plugin
 	private ScheduledFuture<?> pollFuture;
 	/** Executor-thread state: flip tracking for the current account. */
 	private FlipTracker tracker;
+	private final MarginAlerts marginAlerts = new MarginAlerts();
 	private FlipStore flipStore;
 	private long accountHash = UNKNOWN_HASH;
 	private final AtomicBoolean savePending = new AtomicBoolean();
@@ -152,6 +163,9 @@ public class MerchPlugin extends Plugin
 				repository.refreshNow();
 				rerank();
 			}),
+			this::toggleFavourite,
+			this::openDetail,
+			this::setThreshold,
 			() -> { },
 			() -> { });
 
@@ -327,6 +341,7 @@ public class MerchPlugin extends Plugin
 		tracker.load(loaded, now);
 		inventoryValue = null;
 		bankValue = null;
+		marginAlerts.reset();
 	}
 
 	/**
@@ -420,6 +435,64 @@ public class MerchPlugin extends Plugin
 		});
 	}
 
+	/** Favourite star or detail checkbox: flips the item, saves and re-ranks. */
+	private void toggleFavourite(int itemId)
+	{
+		runSafely(() ->
+		{
+			tracker.toggleFavourite(itemId);
+			scheduleSave();
+			rerank();
+		});
+	}
+
+	private void setThreshold(int itemId, Long gp)
+	{
+		runSafely(() ->
+		{
+			if (tracker.setThreshold(itemId, gp))
+			{
+				scheduleSave();
+				updatePolling();
+				rerank();
+			}
+		});
+	}
+
+	/** Row click: shows the detail view at once, then loads history off the EDT (cached 5 min). */
+	private void openDetail(int itemId)
+	{
+		runSafely(() ->
+		{
+			MerchPanel target = panel;
+			if (target == null)
+			{
+				return;
+			}
+			FlipTracker.View view = tracker.view();
+			Opportunity o = engine.evaluate(itemId, repository.snapshot(), buildSettings(), view.getBoughtInWindow(),
+				clock.instant()).orElse(null);
+			if (o == null)
+			{
+				return;
+			}
+			boolean favourite = view.getFavourites().contains(itemId);
+			Long threshold = view.getThresholds().get(itemId);
+			SwingUtilities.invokeLater(() -> target.showDetail(o, favourite, threshold));
+			try
+			{
+				Timeseries fiveMin = repository.timeseries(itemId, "5m");
+				Timeseries daily = repository.timeseries(itemId, "24h");
+				SwingUtilities.invokeLater(() -> target.showHistory(itemId, fiveMin, daily));
+			}
+			catch (IOException e)
+			{
+				log.debug("OSRS Merch history unavailable: {}", e.getClass().getSimpleName());
+				SwingUtilities.invokeLater(() -> target.showHistoryUnavailable(itemId));
+			}
+		});
+	}
+
 	private void setPanelVisible(boolean visible)
 	{
 		panelVisible = visible;
@@ -442,10 +515,12 @@ public class MerchPlugin extends Plugin
 		});
 	}
 
-	/** Executor thread only. Polls while logged in, auto refresh is on and the panel is visible. */
+	/** Executor thread only. Polls while logged in, auto refresh is on and the panel is visible or margin alerts are armed. */
 	private void updatePolling()
 	{
-		boolean active = loggedIn && panelVisible && config.autoRefresh();
+		boolean alerting = config.marginAlert().isEnabled() && tracker != null
+			&& !tracker.view().getThresholds().isEmpty();
+		boolean active = loggedIn && config.autoRefresh() && (panelVisible || alerting);
 		if (active && pollFuture == null)
 		{
 			pollFuture = executor.scheduleWithFixedDelay(this::pollTick, 0, 10, TimeUnit.SECONDS);
@@ -509,9 +584,53 @@ public class MerchPlugin extends Plugin
 		}
 		MarketSnapshot snapshot = repository.snapshot();
 		tracker.tick(clock.instant());
+		RankingSettings.CapitalResolution capital = resolveCapital();
+		RankingSettings settings = buildSettings(capital);
+		FlipTracker.View view = tracker.view();
+		List<Opportunity> ranked = engine.rank(snapshot, settings, view.getBoughtInWindow(), clock.instant());
+		List<FavouriteRow> favourites = new ArrayList<>();
+		Map<Integer, Opportunity> evaluated = new HashMap<>();
+		for (int id : view.getFavourites())
+		{
+			ItemMeta meta = snapshot.getItems().get(id);
+			Opportunity o = engine.evaluate(id, snapshot, settings, view.getBoughtInWindow(), clock.instant())
+				.orElse(null);
+			favourites.add(new FavouriteRow(id, meta == null ? null : meta.getName(), o));
+			evaluated.put(id, o);
+		}
+		checkMarginAlerts(view, evaluated, snapshot.isOffline(), settings);
+		OpportunityEngine.EmptyReason reason = OpportunityEngine.emptyReason(snapshot, settings);
+		SwingUtilities.invokeLater(() -> target.update(snapshot, favourites, ranked, reason, capital));
+		pushFlips(target);
+	}
+
+	/** Executor thread only. Fires one notification per favourite whose margin newly reached its threshold. */
+	private void checkMarginAlerts(FlipTracker.View view, Map<Integer, Opportunity> evaluated, boolean offline,
+		RankingSettings settings)
+	{
+		Map<Integer, Long> thresholds = view.getThresholds();
+		Map<Integer, Long> profits = MarginAlerts.alertableProfits(evaluated, offline, settings.getMaxStaleness());
+		for (int id : marginAlerts.check(thresholds, profits))
+		{
+			notifier.notify(config.marginAlert(),
+				MarginAlerts.message(evaluated.get(id).getItem().getName(), profits.get(id), thresholds.get(id)));
+		}
+	}
+
+	private RankingSettings.CapitalResolution resolveCapital()
+	{
 		Long manual = accountHash == UNKNOWN_HASH ? manualCapital : tracker.getManualCapital();
-		RankingSettings.CapitalResolution capital = RankingSettings.resolveCapital(manual, inventoryValue, bankValue);
-		RankingSettings settings = RankingSettings.builder()
+		return RankingSettings.resolveCapital(manual, inventoryValue, bankValue);
+	}
+
+	private RankingSettings buildSettings()
+	{
+		return buildSettings(resolveCapital());
+	}
+
+	private RankingSettings buildSettings(RankingSettings.CapitalResolution capital)
+	{
+		return RankingSettings.builder()
 			.capital(capital.getCapital())
 			.capitalSource(capital.getSource())
 			.bankKnown(capital.isBankKnown())
@@ -527,10 +646,6 @@ public class MerchPlugin extends Plugin
 			.hiddenNames(hiddenNames())
 			.sort(config.sort())
 			.build();
-		List<Opportunity> ranked = engine.rank(snapshot, settings, tracker.view().getBoughtInWindow(), clock.instant());
-		OpportunityEngine.EmptyReason reason = OpportunityEngine.emptyReason(snapshot, settings);
-		SwingUtilities.invokeLater(() -> target.update(snapshot, ranked, reason, capital));
-		pushFlips(target);
 	}
 
 	private Set<String> hiddenNames()

@@ -360,4 +360,65 @@ public class FlipTrackerTest
 		assertTrue(tracker.setManualCapital(null));
 		assertNull(store().getManualCapital());
 	}
+
+	@Test
+	public void toggleFavouriteKeepsOrderAndUniquenessAndPublishes()
+	{
+		tracker.toggleFavourite(30);
+		tracker.toggleFavourite(10);
+		tracker.toggleFavourite(20);
+		assertEquals(java.util.Arrays.asList(30, 10, 20), tracker.view().getFavourites());
+		tracker.toggleFavourite(10);
+		assertEquals(java.util.Arrays.asList(30, 20), tracker.view().getFavourites());
+		tracker.toggleFavourite(10);
+		assertEquals(java.util.Arrays.asList(30, 20, 10), store().getFavourites());
+	}
+
+	@Test
+	public void unfavouritingRemovesThreshold()
+	{
+		tracker.toggleFavourite(10);
+		assertTrue(tracker.setThreshold(10, 500L));
+		assertEquals(Long.valueOf(500L), tracker.view().getThresholds().get(10));
+		tracker.toggleFavourite(10);
+		assertTrue(tracker.view().getThresholds().isEmpty());
+		assertTrue(store().getThresholds().isEmpty());
+	}
+
+	@Test
+	public void thresholdRequiresFavouriteAndPositiveGp()
+	{
+		assertFalse(tracker.setThreshold(10, 500L));
+		tracker.toggleFavourite(10);
+		assertFalse(tracker.setThreshold(10, 0L));
+		assertFalse(tracker.setThreshold(10, -5L));
+		assertTrue(tracker.view().getThresholds().isEmpty());
+		assertTrue(tracker.setThreshold(10, 500L));
+		assertFalse(tracker.setThreshold(10, 500L));
+		assertTrue(tracker.setThreshold(10, 600L));
+		assertEquals(Long.valueOf(600L), tracker.view().getThresholds().get(10));
+	}
+
+	@Test
+	public void nullClearsThreshold()
+	{
+		tracker.toggleFavourite(10);
+		tracker.setThreshold(10, 500L);
+		assertTrue(tracker.setThreshold(10, null));
+		assertFalse(tracker.setThreshold(10, null));
+		assertTrue(tracker.view().getThresholds().isEmpty());
+		assertEquals(java.util.Collections.singletonList(10), tracker.view().getFavourites());
+	}
+
+	@Test
+	public void favouritesAndThresholdsSurviveSnapshotAndLoad()
+	{
+		tracker.toggleFavourite(10);
+		tracker.toggleFavourite(20);
+		tracker.setThreshold(20, 700L);
+		FlipTracker restored = new FlipTracker(ZoneOffset.UTC);
+		restored.load(tracker.snapshotForSave(), T0);
+		assertEquals(java.util.Arrays.asList(10, 20), restored.view().getFavourites());
+		assertEquals(Long.valueOf(700L), restored.view().getThresholds().get(20));
+	}
 }

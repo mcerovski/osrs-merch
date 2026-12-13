@@ -5,6 +5,7 @@ import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
+import net.runelite.client.config.Notification;
 import net.runelite.client.config.Range;
 import net.runelite.client.config.Units;
 
@@ -21,6 +22,9 @@ public interface MerchConfig extends Config
 
 	@ConfigSection(name = "Filters", description = "Which items are shown", position = 2)
 	String FILTERS_SECTION = "filters";
+
+	@ConfigSection(name = "Watchlist", description = "Favourite margin alerts", position = 3)
+	String WATCHLIST_SECTION = "watchlist";
 
 	@ConfigItem(
 		keyName = "autoRefresh",
@@ -156,6 +160,18 @@ public interface MerchConfig extends Config
 	default String hiddenItems()
 	{
 		return "";
+	}
+
+	@ConfigItem(
+		keyName = "marginAlert",
+		name = "Margin alert",
+		description = "Notify when a favourite's margin reaches its threshold",
+		section = WATCHLIST_SECTION,
+		position = 0
+	)
+	default Notification marginAlert()
+	{
+		return Notification.OFF;
 	}
 
 	@ConfigItem(

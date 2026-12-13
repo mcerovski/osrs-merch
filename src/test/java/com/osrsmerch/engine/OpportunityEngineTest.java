@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -749,6 +750,136 @@ public class OpportunityEngineTest
 	{
 		assertEquals(OpportunityEngine.EmptyReason.FILTERED,
 			OpportunityEngine.emptyReason(market(four()), settings().minRoi(0.9).build()));
+	}
+
+	// ---- evaluate (single item, no exclusions) -------------------------------------------
+
+	private static Optional<Opportunity> evaluate(int id, MarketSnapshot s, RankingSettings rs)
+	{
+		return engine().evaluate(id, s, rs, Map.of(), NOW);
+	}
+
+	@Test
+	public void evaluateMatchesRankForRankedItems()
+	{
+		MarketSnapshot s = market(four());
+		RankingSettings rs = settings().build();
+		List<Opportunity> ranked = rank(s, rs);
+		assertEquals(4, ranked.size());
+		for (Opportunity r : ranked)
+		{
+			Opportunity e = evaluate(r.getItem().getId(), s, rs).orElseThrow(AssertionError::new);
+			String n = r.getItem().getName();
+			assertEquals(n, r.getItem(), e.getItem());
+			assertEquals(n, r.getBuyAt(), e.getBuyAt());
+			assertEquals(n, r.getSellAt(), e.getSellAt());
+			assertEquals(n, r.getTax(), e.getTax());
+			assertEquals(n, r.getProfitPerUnit(), e.getProfitPerUnit());
+			assertEquals(n, r.getRoi(), e.getRoi(), EPS);
+			assertEquals(n, r.getVolume4h(), e.getVolume4h());
+			assertEquals(n, r.getExpectedFill(), e.getExpectedFill());
+			assertEquals(n, r.getRemainingLimit(), e.getRemainingLimit());
+			assertEquals(n, r.getRecommendedQty(), e.getRecommendedQty());
+			assertEquals(n, r.getPotentialProfit(), e.getPotentialProfit());
+			assertEquals(n, r.getAgeSeconds(), e.getAgeSeconds());
+			assertEquals(n, r.isStale(), e.isStale());
+			assertEquals(n, r.getConfidence(), e.getConfidence(), EPS);
+			assertEquals(n, r.getScore(), e.getScore(), EPS);
+		}
+	}
+
+	@Test
+	public void evaluateUsesBoughtInWindowLikeRank()
+	{
+		MarketSnapshot s = snapshot(meta(500), price(1_100, 1_000, 0),
+			hours(ID, vols(1000), vols(1000), 1_100, 1_000), false, false);
+		RankingSettings rs = settings().capital(8_000_000).fillShare(1.0).build();
+		Map<Integer, Integer> bought = Map.of(ID, 300);
+		Opportunity r = engine().rank(s, rs, bought, NOW).get(0);
+		Opportunity e = engine().evaluate(ID, s, rs, bought, NOW).orElseThrow(AssertionError::new);
+		assertEquals(Long.valueOf(200), e.getRemainingLimit());
+		assertEquals(r.getRecommendedQty(), e.getRecommendedQty());
+		assertEquals(r.getScore(), e.getScore(), EPS);
+	}
+
+	@Test
+	public void evaluateReturnsValueForItemExcludedByFilters()
+	{
+		MarketSnapshot s = market(four());
+		RankingSettings rs = settings().minRoi(0.9).minPrice(5_000).hiddenNames(Set.of("item a"))
+			.membership(RankingSettings.Membership.F2P).build();
+		assertTrue(rank(s, rs).isEmpty());
+		Opportunity a = evaluate(101, s, rs).orElseThrow(AssertionError::new);
+		assertEquals(1_000, a.getBuyAt());
+		assertEquals(1_100, a.getSellAt());
+		assertEquals(78, a.getProfitPerUnit());
+		assertEquals(0.078, a.getRoi(), EPS);
+		assertEquals(40_000, a.getVolume4h());
+		assertTrue(evaluate(104, s, rs).isPresent());
+	}
+
+	@Test
+	public void evaluateReturnsValueForStaleItemRankExcludes()
+	{
+		RankingSettings rs = settings().maxStaleness(Duration.ofMinutes(30)).build();
+		MarketSnapshot s = base(1801, false, false);
+		assertTrue(rank(s, rs).isEmpty());
+		Opportunity o = evaluate(ID, s, rs).orElseThrow(AssertionError::new);
+		assertEquals(1801, o.getAgeSeconds());
+		assertTrue(o.isStale());
+		assertEquals(0.5, o.getConfidence(), EPS);
+		assertEquals(30_000, o.getProfitPerUnit());
+	}
+
+	@Test
+	public void evaluateReturnsValueForNonPositiveProfit()
+	{
+		List<HourlyVolumes> h = hours(ID, vols(5000), vols(5000), 1_000_000, 990_000);
+		// tax 20,000 on 1,000,000 -> profit -10,000
+		MarketSnapshot s = snapshot(meta(null), price(1_000_000, 990_000, 0), h, false, false);
+		assertTrue(rank(s, settings().build()).isEmpty());
+		Opportunity o = evaluate(ID, s, settings().build()).orElseThrow(AssertionError::new);
+		assertEquals(20_000, o.getTax());
+		assertEquals(-10_000, o.getProfitPerUnit());
+		assertTrue(o.getRoi() < 0);
+	}
+
+	@Test
+	public void evaluateReturnsValueWhenQtyIsZero()
+	{
+		RankingSettings rs = settings().capital(1).build();
+		MarketSnapshot s = base(0, false, false);
+		assertTrue(rank(s, rs).isEmpty());
+		Opportunity o = evaluate(ID, s, rs).orElseThrow(AssertionError::new);
+		assertEquals(0, o.getRecommendedQty());
+		assertEquals(0, o.getPotentialProfit());
+		assertEquals(30_000, o.getProfitPerUnit());
+	}
+
+	@Test
+	public void evaluateIsEmptyWithoutItemMeta()
+	{
+		MarketSnapshot s = snapshot(null, price(1_000_000, 950_000, 0),
+			hours(ID, vols(5000), vols(5000), 1_000_000, 950_000), false, false);
+		assertFalse(evaluate(ID, s, settings().build()).isPresent());
+	}
+
+	@Test
+	public void evaluateIsEmptyWhenEitherPriceSideIsNull()
+	{
+		List<HourlyVolumes> h = hours(ID, vols(5000), vols(5000), 1_000_000, 950_000);
+		PricePoint noHigh = new PricePoint(null, null, 950_000L, NOW_SEC);
+		PricePoint noLow = new PricePoint(1_000_000L, NOW_SEC, null, null);
+		assertFalse(evaluate(ID, snapshot(meta(null), noHigh, h, false, false), settings().build()).isPresent());
+		assertFalse(evaluate(ID, snapshot(meta(null), noLow, h, false, false), settings().build()).isPresent());
+	}
+
+	@Test
+	public void evaluateIsEmptyWithoutAnyPriceForTheItem()
+	{
+		MarketSnapshot s = snapshot(meta(null), null, hours(ID, vols(5000), vols(5000), 1, 1), false, false);
+		assertFalse(evaluate(ID, s, settings().build()).isPresent());
+		assertFalse(evaluate(999, market(four()), settings().build()).isPresent());
 	}
 
 	@Test

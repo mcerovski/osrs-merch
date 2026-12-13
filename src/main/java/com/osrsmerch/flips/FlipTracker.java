@@ -24,7 +24,8 @@ public class FlipTracker
 
 	private final ZoneId zone;
 	private final AtomicReference<View> view = new AtomicReference<>(
-		new View(new ProfitSummary(0, 0, 0), Collections.emptyList(), Collections.emptyMap()));
+		new View(new ProfitSummary(0, 0, 0), Collections.emptyList(), Collections.emptyMap(),
+			Collections.emptyList(), Collections.emptyMap()));
 
 	private AccountStore store = AccountStore.empty();
 	private Instant sessionStart = Instant.EPOCH;
@@ -65,6 +66,44 @@ public class FlipTracker
 			return false;
 		}
 		store.setManualCapital(capital);
+		return true;
+	}
+
+	/** Adds the item as the newest favourite, or removes it together with its threshold. */
+	public void toggleFavourite(int itemId)
+	{
+		if (!store.getFavourites().remove(Integer.valueOf(itemId)))
+		{
+			store.getFavourites().add(itemId);
+		}
+		else
+		{
+			store.getThresholds().remove(itemId);
+		}
+		publish();
+	}
+
+	/**
+	 * Sets the after-tax margin alert threshold (gp per unit) of a favourite; null clears it. Returns true
+	 * when the stored value changed; non-favourites and {@code gp <= 0} are rejected (false).
+	 */
+	public boolean setThreshold(int itemId, Long gp)
+	{
+		if (gp == null)
+		{
+			if (store.getThresholds().remove(itemId) == null)
+			{
+				return false;
+			}
+			publish();
+			return true;
+		}
+		if (gp <= 0 || !store.getFavourites().contains(itemId) || gp.equals(store.getThresholds().get(itemId)))
+		{
+			return false;
+		}
+		store.getThresholds().put(itemId, gp);
+		publish();
 		return true;
 	}
 
@@ -241,7 +280,8 @@ public class FlipTracker
 		}
 
 		view.set(new View(new ProfitSummary(session, today, allTime),
-			Collections.unmodifiableList(windows), Collections.unmodifiableMap(bought)));
+			Collections.unmodifiableList(windows), Collections.unmodifiableMap(bought),
+			List.copyOf(store.getFavourites()), Map.copyOf(store.getThresholds())));
 	}
 
 	/** Transient fill event; {@code total} is the gp actually paid or received (gross). */
@@ -272,6 +312,10 @@ public class FlipTracker
 		List<ActiveWindow> windows;
 		/** itemId to units bought in its open window. */
 		Map<Integer, Integer> boughtInWindow;
+		/** Ordered, unique favourite item ids. */
+		List<Integer> favourites;
+		/** itemId to margin alert threshold (gp per unit after tax); keys are favourites. */
+		Map<Integer, Long> thresholds;
 	}
 
 	@Value

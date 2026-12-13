@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 
 /** Ranks flip candidates from a {@link MarketSnapshot}. Pure: no I/O, no shared state beyond the injected Random. */
@@ -37,100 +38,32 @@ public class OpportunityEngine
 			return List.of();
 		}
 
-		final long nowSec = now.getEpochSecond();
-		final long capitalPerSlot = settings.getCapital() / settings.getFreeSlots();
-		final boolean offline = snapshot.isOffline();
 		final long maxAge = settings.getMaxStaleness().getSeconds();
-		final long warnAge = settings.effectiveWarnAge().getSeconds();
-		final List<HourlyVolumes> hours = snapshot.getHours();
+		final boolean offline = snapshot.isOffline();
 
 		List<Opportunity> candidates = new ArrayList<>();
-		for (Map.Entry<Integer, PricePoint> entry : snapshot.getLatest().entrySet())
+		for (Integer id : snapshot.getLatest().keySet())
 		{
-			Integer id = entry.getKey();
-			PricePoint p = entry.getValue();
-			ItemMeta meta = snapshot.getItems().get(id);
-			if (meta == null || p.getHigh() == null || p.getLow() == null)
+			Opportunity o = evaluate(id, snapshot, settings, boughtInWindow, now).orElse(null);
+			if (o == null || isHidden(o.getItem(), settings) || !membershipMatches(o.getItem(), settings))
 			{
 				continue;
 			}
-			if (isHidden(meta, settings) || !membershipMatches(meta, settings))
+			if (o.getProfitPerUnit() <= 0 || (!offline && o.getAgeSeconds() > maxAge))
 			{
 				continue;
 			}
-
-			long high = p.getHigh();
-			long low = p.getLow();
-			long tax = GeTax.tax(id, high);
-			long profit = high - tax - low;
-			if (profit <= 0)
+			if ((settings.getMinPrice() > 0 && o.getBuyAt() < settings.getMinPrice())
+				|| (settings.getMaxPrice() > 0 && o.getBuyAt() > settings.getMaxPrice()))
 			{
 				continue;
 			}
-
-			long age = ageSeconds(p, nowSec);
-			if (!offline && age > maxAge)
+			if (o.getRoi() < settings.getMinRoi() || o.getVolume4h() < settings.getMinVolume4h()
+				|| o.getRecommendedQty() <= 0)
 			{
 				continue;
 			}
-			if ((settings.getMinPrice() > 0 && low < settings.getMinPrice())
-				|| (settings.getMaxPrice() > 0 && low > settings.getMaxPrice()))
-			{
-				continue;
-			}
-			double roi = (double) profit / low;
-			if (roi < settings.getMinRoi())
-			{
-				continue;
-			}
-
-			long highVol = 0;
-			long lowVol = 0;
-			double highWeighted = 0;
-			double lowWeighted = 0;
-			for (HourlyVolumes h : hours)
-			{
-				VolumeWindow w = h.getWindows().get(id);
-				if (w == null)
-				{
-					continue;
-				}
-				highVol += w.getHighVolume();
-				lowVol += w.getLowVolume();
-				if (w.getAvgHighPrice() != null)
-				{
-					highWeighted += w.getAvgHighPrice() * w.getHighVolume();
-				}
-				if (w.getAvgLowPrice() != null)
-				{
-					lowWeighted += w.getAvgLowPrice() * w.getLowVolume();
-				}
-			}
-			long volume4h = Math.min(highVol, lowVol);
-			if (volume4h < settings.getMinVolume4h())
-			{
-				continue;
-			}
-
-			long expectedFill = (long) Math.floor(volume4h * settings.getFillShare());
-			Long remainingLimit = null;
-			long qty = Math.min(capitalPerSlot / low, expectedFill);
-			if (meta.getBuyLimit() != null)
-			{
-				remainingLimit = Math.max(0L, (long) meta.getBuyLimit() - boughtInWindow.getOrDefault(id, 0));
-				qty = Math.min(qty, remainingLimit);
-			}
-			if (qty <= 0)
-			{
-				continue;
-			}
-
-			double confidence = ageFactor(age, maxAge) * spreadFactor(high - low, highVol, lowVol,
-				highWeighted, lowWeighted);
-			long potentialProfit = qty * profit;
-			candidates.add(new Opportunity(meta, low, high, tax, profit, roi, volume4h, expectedFill,
-				remainingLimit, qty, potentialProfit, age, age > warnAge || offline, confidence,
-				potentialProfit * confidence));
+			candidates.add(o);
 		}
 
 		Collections.shuffle(candidates, random);
@@ -138,6 +71,72 @@ public class OpportunityEngine
 		return candidates.size() > RankingSettings.TOP_N
 			? new ArrayList<>(candidates.subList(0, RankingSettings.TOP_N))
 			: candidates;
+	}
+
+	/**
+	 * Computes the opportunity for one item with no exclusions applied (filters, staleness, profit and quantity
+	 * checks belong to {@link #rank}). Empty only when the item has no metadata or either price side is missing.
+	 */
+	public Optional<Opportunity> evaluate(int itemId, MarketSnapshot snapshot, RankingSettings settings,
+		Map<Integer, Integer> boughtInWindow, Instant now)
+	{
+		ItemMeta meta = snapshot.getItems().get(itemId);
+		PricePoint p = snapshot.getLatest().get(itemId);
+		if (meta == null || p == null || p.getHigh() == null || p.getLow() == null)
+		{
+			return Optional.empty();
+		}
+
+		final long maxAge = settings.getMaxStaleness().getSeconds();
+		final long warnAge = settings.effectiveWarnAge().getSeconds();
+		final long capitalPerSlot = settings.getFreeSlots() == 0 ? 0 : settings.getCapital() / settings.getFreeSlots();
+		long high = p.getHigh();
+		long low = p.getLow();
+		long tax = GeTax.tax(itemId, high);
+		long profit = high - tax - low;
+		long age = ageSeconds(p, now.getEpochSecond());
+		double roi = (double) profit / low;
+
+		long highVol = 0;
+		long lowVol = 0;
+		double highWeighted = 0;
+		double lowWeighted = 0;
+		for (HourlyVolumes h : snapshot.getHours())
+		{
+			VolumeWindow w = h.getWindows().get(itemId);
+			if (w == null)
+			{
+				continue;
+			}
+			highVol += w.getHighVolume();
+			lowVol += w.getLowVolume();
+			if (w.getAvgHighPrice() != null)
+			{
+				highWeighted += w.getAvgHighPrice() * w.getHighVolume();
+			}
+			if (w.getAvgLowPrice() != null)
+			{
+				lowWeighted += w.getAvgLowPrice() * w.getLowVolume();
+			}
+		}
+		long volume4h = Math.min(highVol, lowVol);
+
+		long expectedFill = (long) Math.floor(volume4h * settings.getFillShare());
+		Long remainingLimit = null;
+		long qty = Math.min(capitalPerSlot / low, expectedFill);
+		if (meta.getBuyLimit() != null)
+		{
+			remainingLimit = Math.max(0L, (long) meta.getBuyLimit() - boughtInWindow.getOrDefault(itemId, 0));
+			qty = Math.min(qty, remainingLimit);
+		}
+		qty = Math.max(0, qty);
+
+		double confidence = ageFactor(age, maxAge) * spreadFactor(high - low, highVol, lowVol,
+			highWeighted, lowWeighted);
+		long potentialProfit = qty * profit;
+		return Optional.of(new Opportunity(meta, low, high, tax, profit, roi, volume4h, expectedFill,
+			remainingLimit, qty, potentialProfit, age, age > warnAge || snapshot.isOffline(), confidence,
+			potentialProfit * confidence));
 	}
 
 	public static EmptyReason emptyReason(MarketSnapshot snapshot, RankingSettings settings)

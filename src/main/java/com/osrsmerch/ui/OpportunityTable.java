@@ -1,23 +1,31 @@
 package com.osrsmerch.ui;
 
 import com.osrsmerch.engine.Opportunity;
+import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.GridLayout;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
+import lombok.Value;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.util.QuantityFormatter;
 
 /**
- * List of ranked flip candidates (at most 50 rows). Information only.
+ * Pinned favourites followed by ranked flip candidates (at most 50 ranked rows). Information only.
  * All methods must be called on the EDT.
  */
 public class OpportunityTable extends JPanel
@@ -27,12 +35,34 @@ public class OpportunityTable extends JPanel
 	private static final Color STALE_TINT = new Color(70, 55, 20);
 	private static final Color OFFLINE_TINT = new Color(60, 40, 40);
 
+	private static final String STAR_ON = "\u2605";
+	private static final String STAR_OFF = "\u2606";
+	private static final Color STAR_COLOR = new Color(255, 200, 0);
+
+	/** A pinned favourite; {@code opportunity} is null when the item has no price on one side. */
+	@Value
+	public static class FavouriteRow
+	{
+		int itemId;
+		String name;
+		Opportunity opportunity;
+	}
+
 	private final ItemManager itemManager;
+	private final Consumer<Integer> onToggleFavourite;
+	private final Consumer<Integer> onRowClick;
 	private final List<Row> rows = new ArrayList<>();
 
-	public OpportunityTable(ItemManager itemManager)
+	/**
+	 * @param onToggleFavourite called with the item id when a row's star is clicked
+	 * @param onRowClick        called with the item id when a row is clicked
+	 */
+	public OpportunityTable(ItemManager itemManager, Consumer<Integer> onToggleFavourite,
+		Consumer<Integer> onRowClick)
 	{
 		this.itemManager = itemManager;
+		this.onToggleFavourite = onToggleFavourite;
+		this.onRowClick = onRowClick;
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
 	}
@@ -44,24 +74,71 @@ public class OpportunityTable extends JPanel
 	}
 
 	/**
-	 * Replace the list content.
+	 * Ranked opportunities with every favourite removed, capped at {@value #MAX_ROWS}. Favourites are
+	 * rendered in the pinned section instead, so they never appear twice.
+	 */
+	static List<Opportunity> withoutFavourites(List<FavouriteRow> favourites, List<Opportunity> ranked)
+	{
+		Set<Integer> pinned = new HashSet<>();
+		for (FavouriteRow f : favourites)
+		{
+			pinned.add(f.getItemId());
+		}
+		List<Opportunity> out = new ArrayList<>();
+		for (Opportunity o : ranked)
+		{
+			if (out.size() >= MAX_ROWS)
+			{
+				break;
+			}
+			if (!pinned.contains(o.getItem().getId()))
+			{
+				out.add(o);
+			}
+		}
+		return out;
+	}
+
+	/** Title for a favourite whose name is unknown. */
+	static String favouriteName(int itemId, String name)
+	{
+		return name == null || name.isEmpty() ? "Item " + itemId : name;
+	}
+
+	/**
+	 * Replace the list content: pinned favourites first, then the ranked rows without favourites.
 	 *
 	 * @param offline true when the snapshot is cached or the last refresh failed; every row is
 	 *                tinted and marked "offline"
 	 */
-	public void update(List<Opportunity> opportunities, boolean offline)
+	public void update(List<FavouriteRow> favourites, List<Opportunity> ranked, boolean offline)
 	{
-		int count = Math.min(opportunities.size(), MAX_ROWS);
+		List<Opportunity> rest = withoutFavourites(favourites, ranked);
+		int count = favourites.size() + rest.size();
 		// Reuse row components across updates; grow the pool only when needed.
 		while (rows.size() < count)
 		{
 			rows.add(new Row());
 		}
 		removeAll();
-		for (int i = 0; i < count; i++)
+		int i = 0;
+		for (FavouriteRow f : favourites)
 		{
-			Row row = rows.get(i);
-			row.bind(opportunities.get(i), offline);
+			Row row = rows.get(i++);
+			if (f.getOpportunity() == null)
+			{
+				row.bindNoPrice(f.getItemId(), favouriteName(f.getItemId(), f.getName()));
+			}
+			else
+			{
+				row.bind(f.getOpportunity(), offline, true);
+			}
+			add(row);
+		}
+		for (Opportunity o : rest)
+		{
+			Row row = rows.get(i++);
+			row.bind(o, offline, false);
 			add(row);
 		}
 		revalidate();
@@ -125,6 +202,8 @@ public class OpportunityTable extends JPanel
 	private final class Row extends JPanel
 	{
 		private final JLabel name = new JLabel();
+		private final JLabel star = new JLabel(STAR_OFF);
+		private int itemId;
 		private final JLabel prices = line();
 		private final JLabel profit = line();
 		private final JLabel detail = line();
@@ -137,7 +216,37 @@ public class OpportunityTable extends JPanel
 				BorderFactory.createEmptyBorder(4, 6, 4, 6)));
 			name.setForeground(Color.WHITE);
 			name.setFont(FontManager.getRunescapeBoldFont());
-			add(name);
+			star.setForeground(STAR_COLOR);
+			star.setFont(FontManager.getRunescapeBoldFont());
+			star.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+			star.setToolTipText("Toggle favourite");
+			star.addMouseListener(new MouseAdapter()
+			{
+				@Override
+				public void mousePressed(MouseEvent e)
+				{
+					onToggleFavourite.accept(itemId);
+				}
+			});
+			JPanel header = new JPanel(new BorderLayout(4, 0));
+			header.setOpaque(false);
+			header.add(name, BorderLayout.CENTER);
+			header.add(star, BorderLayout.EAST);
+			MouseAdapter click = new MouseAdapter()
+			{
+				@Override
+				public void mousePressed(MouseEvent e)
+				{
+					onRowClick.accept(itemId);
+				}
+			};
+			addMouseListener(click);
+			header.addMouseListener(click);
+			name.addMouseListener(click);
+			prices.addMouseListener(click);
+			profit.addMouseListener(click);
+			detail.addMouseListener(click);
+			add(header);
 			add(prices);
 			add(profit);
 			add(detail);
@@ -149,8 +258,24 @@ public class OpportunityTable extends JPanel
 			return new Dimension(WIDTH, getPreferredSize().height);
 		}
 
-		void bind(Opportunity o, boolean offline)
+		void bindNoPrice(int id, String title)
 		{
+			itemId = id;
+			star.setText(STAR_ON);
+			name.setText(title);
+			name.setIcon(null);
+			itemManager.getImage(id).addTo(name);
+			prices.setText("No price");
+			profit.setText("");
+			detail.setText("");
+			setBackground(ColorScheme.DARKER_GRAY_COLOR);
+			setToolTipText(null);
+		}
+
+		void bind(Opportunity o, boolean offline, boolean favourite)
+		{
+			itemId = o.getItem().getId();
+			star.setText(favourite ? STAR_ON : STAR_OFF);
 			String title = o.getItem().getName();
 			if (offline)
 			{

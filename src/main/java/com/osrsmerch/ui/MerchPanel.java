@@ -3,11 +3,13 @@ package com.osrsmerch.ui;
 import com.osrsmerch.MerchConfig;
 import com.osrsmerch.data.model.ItemMeta;
 import com.osrsmerch.data.model.MarketSnapshot;
+import com.osrsmerch.data.model.Timeseries;
 import com.osrsmerch.engine.Opportunity;
 import com.osrsmerch.engine.OpportunityEngine.EmptyReason;
 import com.osrsmerch.engine.RankingSettings;
 import com.osrsmerch.flips.FlipTracker;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.GridBagConstraints;
@@ -21,6 +23,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -53,6 +56,8 @@ import net.runelite.client.util.QuantityFormatter;
 public class MerchPanel extends PluginPanel
 {
 	private static final int FOOTER_REFRESH_MS = 10_000;
+	private static final String CARD_LIST = "list";
+	private static final String CARD_DETAIL = "detail";
 
 	private final ConfigManager configManager;
 	private final Executor executor;
@@ -63,6 +68,9 @@ public class MerchPanel extends PluginPanel
 	private final JTextField capitalField = new JTextField();
 	private final JLabel capitalSource = new JLabel("none");
 	private final OpportunityTable table;
+	private final ItemDetailPanel detail;
+	private final CardLayout cards = new CardLayout();
+	private final JPanel cardHost = new JPanel(cards);
 	private final JLabel footer = new JLabel();
 	private final FlipsPanel flipsPanel = new FlipsPanel();
 	private final Timer footerTimer;
@@ -71,15 +79,22 @@ public class MerchPanel extends PluginPanel
 
 	private String committedCapitalText = "";
 	private MarketSnapshot lastSnapshot = MarketSnapshot.EMPTY;
+	/** Item shown in the detail view, or -1 while the list is shown. */
+	private int detailItemId = -1;
 
 	/**
 	 * @param onCapitalChanged receives the typed manual capital, or null when the field was cleared
 	 * @param onRefresh        refresh button clicked
+	 * @param onToggleFavourite  item id whose favourite state should flip (row star or detail checkbox)
+	 * @param onRowClick         item id of a clicked row; the owner answers with showDetail
+	 * @param onThresholdChanged item id and its margin threshold in gp, or null when cleared
 	 * @param onActivate       panel became visible
 	 * @param onDeactivate     panel was hidden
 	 */
 	public MerchPanel(MerchConfig config, ConfigManager configManager, Executor executor, ItemManager itemManager,
-		Consumer<Long> onCapitalChanged, Runnable onRefresh, Runnable onActivate, Runnable onDeactivate)
+		Consumer<Long> onCapitalChanged, Runnable onRefresh, Consumer<Integer> onToggleFavourite,
+		Consumer<Integer> onRowClick, BiConsumer<Integer, Long> onThresholdChanged, Runnable onActivate,
+		Runnable onDeactivate)
 	{
 		super();
 		this.configManager = configManager;
@@ -87,7 +102,10 @@ public class MerchPanel extends PluginPanel
 		this.onCapitalChanged = onCapitalChanged;
 		this.onActivate = onActivate;
 		this.onDeactivate = onDeactivate;
-		this.table = new OpportunityTable(itemManager);
+		this.table = new OpportunityTable(itemManager, onToggleFavourite, onRowClick);
+		this.detail = new ItemDetailPanel(itemManager, this::showList,
+			on -> onToggleFavourite.accept(detailItemId),
+			gp -> onThresholdChanged.accept(detailItemId, gp));
 		this.normalBorder = capitalField.getBorder();
 
 		setLayout(new BorderLayout(0, 4));
@@ -107,10 +125,14 @@ public class MerchPanel extends PluginPanel
 		opportunities.add(table, BorderLayout.CENTER);
 		opportunities.add(footer, BorderLayout.SOUTH);
 
+		cardHost.setBackground(ColorScheme.DARK_GRAY_COLOR);
+		cardHost.add(opportunities, CARD_LIST);
+		cardHost.add(detail, CARD_DETAIL);
+
 		JPanel display = new JPanel(new BorderLayout());
 		display.setBackground(ColorScheme.DARK_GRAY_COLOR);
 		MaterialTabGroup tabs = new MaterialTabGroup(display);
-		MaterialTab opportunitiesTab = new MaterialTab("Opportunities", tabs, opportunities);
+		MaterialTab opportunitiesTab = new MaterialTab("Opportunities", tabs, cardHost);
 		tabs.setBorder(BorderFactory.createEmptyBorder(0, 0, 4, 0));
 		tabs.addTab(opportunitiesTab);
 		tabs.addTab(new MaterialTab("Flips", tabs, flipsPanel));
@@ -273,25 +295,73 @@ public class MerchPanel extends PluginPanel
 	}
 
 	/** Render a published snapshot and ranking. Safe to call from any thread. */
-	public void update(MarketSnapshot snapshot, List<Opportunity> opportunities, EmptyReason reason,
-		RankingSettings.CapitalResolution capital)
+	public void update(MarketSnapshot snapshot, List<OpportunityTable.FavouriteRow> favourites,
+		List<Opportunity> opportunities, EmptyReason reason, RankingSettings.CapitalResolution capital)
 	{
 		if (!SwingUtilities.isEventDispatchThread())
 		{
-			SwingUtilities.invokeLater(() -> update(snapshot, opportunities, reason, capital));
+			SwingUtilities.invokeLater(() -> update(snapshot, favourites, opportunities, reason, capital));
 			return;
 		}
 		lastSnapshot = snapshot;
 		capitalSource.setText(sourceLabel(capital));
-		if (opportunities.isEmpty())
+		if (opportunities.isEmpty() && favourites.isEmpty())
 		{
 			table.showMessage(message(reason == null ? EmptyReason.FILTERED : reason));
 		}
 		else
 		{
-			table.update(opportunities, snapshot.isOffline());
+			table.update(favourites, opportunities, snapshot.isOffline());
 		}
 		renderFooter();
+	}
+
+	/** Replace the list with the detail view in its loading state. Safe to call from any thread. */
+	public void showDetail(Opportunity o, boolean favourite, Long threshold)
+	{
+		if (!SwingUtilities.isEventDispatchThread())
+		{
+			SwingUtilities.invokeLater(() -> showDetail(o, favourite, threshold));
+			return;
+		}
+		detailItemId = o.getItem().getId();
+		detail.showItem(o.getItem(), o.getBuyAt(), o.getSellAt(), o.getProfitPerUnit(), favourite, threshold);
+		detail.showLoading();
+		cards.show(cardHost, CARD_DETAIL);
+	}
+
+	/** Charts for the open detail view; ignored when another item (or the list) is showing. */
+	public void showHistory(int itemId, Timeseries fiveMin, Timeseries daily)
+	{
+		if (!SwingUtilities.isEventDispatchThread())
+		{
+			SwingUtilities.invokeLater(() -> showHistory(itemId, fiveMin, daily));
+			return;
+		}
+		if (itemId == detailItemId)
+		{
+			detail.showHistory(fiveMin, daily);
+		}
+	}
+
+	/** History failed to load; only the detail view is affected. */
+	public void showHistoryUnavailable(int itemId)
+	{
+		if (!SwingUtilities.isEventDispatchThread())
+		{
+			SwingUtilities.invokeLater(() -> showHistoryUnavailable(itemId));
+			return;
+		}
+		if (itemId == detailItemId)
+		{
+			detail.showUnavailable();
+		}
+	}
+
+	private void showList()
+	{
+		detailItemId = -1;
+		cards.show(cardHost, CARD_LIST);
 	}
 
 	/** Render the flip tracker view. Safe to call from any thread. */
