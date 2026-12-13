@@ -63,3 +63,7 @@ Keys are item ids as strings. Any of the four fields may be `null`. Items never 
 ## Budget (FR-004, SC-006)
 
 Steady state: 60 `/latest` + 12 `/1h` per hour = 1.2 requests/min. Cold start adds 1 `/mapping` + 3 `/1h` backfill; the first snapshot is published after `/latest` + current `/1h`, and the backfill follows on the next `poll()` call in the same tick. `/timeseries` only on explicit detail opens.
+
+## Note: `/1h` staleness (recorded in T003)
+
+Bare `/1h` can serve a stale bucket (~149 min old when recorded); `/1h?timestamp=<t>` is fresh. The repository therefore ALWAYS sends `timestamp = floor(now/3600)*3600 - 3600` (last complete hour). If the returned `data` map is empty, it retries once with `timestamp - 3600`. Backfill requests use the 3 hours before the bucket actually used. `/latest` freshness is still expected within 10 minutes.
